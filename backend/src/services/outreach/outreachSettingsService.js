@@ -2,6 +2,8 @@ import { prisma } from '../../config/db.js';
 import { decryptSecret } from '../../utils/crypto.js';
 
 export async function ensureOutreachSettings(userId) {
+  const existing = await prisma.outreachSettings.findUnique({ where: { userId } });
+  if (existing) return existing;
   return prisma.outreachSettings.upsert({
     where: { userId },
     update: {},

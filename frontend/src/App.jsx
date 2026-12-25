@@ -62,7 +62,7 @@ function AppRoutes() {
             Backend Unreachable
           </h1>
           <p className="text-sm text-[#a8a391]">{error}</p>
-          <p className="font-mono text-xs text-[#787364]">Expected server on localhost:4000</p>
+          <p className="font-mono text-xs text-[#787364]">Check API server status and environment configuration</p>
           <button type="button" onClick={refreshAuth} className="gold-btn h-9 px-4 text-xs">
             Retry Connection
           </button>
