@@ -16,7 +16,7 @@ Private single-user AI lead discovery, outreach automation, and assistant hub bu
 2. In **Settings → Environments → Production**, add:
    - `DATABASE_URL` = your Supabase PostgreSQL URI from step 1
    - `ENCRYPTION_KEY` = any random string (32+ chars; keep it secret and never change it after saving API keys)
-   - `NODE_ENV` = `production`
+   *(Do not set `NODE_ENV=production` manually — Vercel sets it automatically at runtime and keeping it unset during install avoids skipping `vite`.)*
 3. Redeploy. Open your live URL, create your owner account, and add your Gemini API key in **Settings**.
 
 > **Important:** The Vercel app uses `api/index.js` + `vercel.json`. Do **not** import the `render.yaml` Container preset on Vercel.
