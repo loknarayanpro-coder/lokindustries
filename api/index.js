@@ -1,6 +1,5 @@
-import { createApp } from '../backend/src/app.js';
-
 let cachedApp = null;
+let loadError = null;
 
 function getMissingConfig() {
   const missing = [];
@@ -13,7 +12,7 @@ function getMissingConfig() {
   return missing;
 }
 
-export default function handler(req, res) {
+export default async function handler(req, res) {
   const missing = getMissingConfig();
   if (missing.length > 0) {
     return res.status(503).json({
@@ -29,8 +28,22 @@ export default function handler(req, res) {
     });
   }
 
-  if (!cachedApp) {
-    cachedApp = createApp();
+  if (!cachedApp && !loadError) {
+    try {
+      const { createApp } = await import('../backend/src/app.js');
+      cachedApp = createApp();
+    } catch (err) {
+      loadError = err;
+      console.error('[VERCEL INIT ERROR]', err);
+    }
+  }
+
+  if (loadError) {
+    return res.status(500).json({
+      error: 'Backend failed to initialize on Vercel.',
+      detail: loadError.message,
+      code: loadError.code || null,
+    });
   }
 
   return cachedApp(req, res);
