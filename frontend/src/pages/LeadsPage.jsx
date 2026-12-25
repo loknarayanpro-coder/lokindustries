@@ -1,0 +1,1208 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Download,
+  ExternalLink,
+  Mail,
+  MessageCircle,
+  PhoneCall,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
+
+const STATUS_DOT = {
+  new: '#7c786c',
+  drafted: '#f5c518',
+  approved: '#f5c518',
+  contacted: '#52c48a',
+  replied: '#52c48a',
+  won: '#52c48a',
+  not_interested: '#636369',
+  opted_out: '#e5484d',
+};
+
+const NICHE_PRESETS = [
+  'Dentists',
+  'Salons',
+  'Gyms',
+  'Plumbers',
+  'Restaurants',
+  'Clinics',
+  'Auto Detailing',
+  'Real Estate',
+];
+
+const CSV_TEMPLATE =
+  'businessName,category,city,phone,email,websiteUrl,rating,notes\nBright Smile Dental,Dentist,Austin,+15125550199,hello@brightsmile.example,,4.8,No website listed\nApex Auto Detail,Auto Detailing,Austin,+15125550144,info@apexdetail.example,https://apexdetail.example,4.6,Outdated mobile page';
+
+export function LeadsPage() {
+  const navigate = useNavigate();
+  const [leads, setLeads] = useState([]);
+  const [stats, setStats] = useState(null);
+  const [outreachSettings, setOutreachSettings] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [onlyNoWebsiteFilter, setOnlyNoWebsiteFilter] = useState(false);
+  const [onlyWithContactFilter, setOnlyWithContactFilter] = useState(false);
+
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [activePanel, setActivePanel] = useState('discover');
+  const [feedback, setFeedback] = useState(null);
+
+  const [discoverForm, setDiscoverForm] = useState({
+    query: '',
+    location: '',
+    maxResults: 20,
+    onlyNoWebsite: true,
+    provider: 'free', // defaults to 100% free OpenStreetMap (no API key needed!)
+  });
+  const [discovering, setDiscovering] = useState(false);
+  const [mapQuery, setMapQuery] = useState('');
+  const [mapDark, setMapDark] = useState(true);
+
+  const [addForm, setAddForm] = useState({
+    businessName: '',
+    category: '',
+    city: '',
+    phone: '',
+    email: '',
+    websiteUrl: '',
+    rating: '',
+    notes: '',
+  });
+  const [adding, setAdding] = useState(false);
+
+  const [csvText, setCsvText] = useState('');
+  const [importing, setImporting] = useState(false);
+
+  const [generating, setGenerating] = useState(false);
+  const [enriching, setEnriching] = useState(false);
+  const [sequenceStep, setSequenceStep] = useState(1);
+  const [draftMode, setDraftMode] = useState('template'); // auto-switches to 'ai' if configured
+  const [editingContact, setEditingContact] = useState(null); // { id, field: 'email'|'phone', value }
+
+  const loadAll = useCallback(async () => {
+    try {
+      const qs = new URLSearchParams();
+      if (search.trim()) qs.set('search', search.trim());
+      if (statusFilter !== 'all') qs.set('status', statusFilter);
+      if (onlyNoWebsiteFilter) qs.set('noWebsite', 'true');
+
+      const [leadsRes, statsRes, settingsRes] = await Promise.all([
+        apiFetch(`/leads${qs.toString() ? `?${qs.toString()}` : ''}`),
+        apiFetch('/leads/stats'),
+        apiFetch('/outreach/settings'),
+      ]);
+      setLeads(leadsRes.leads || []);
+      setStats(statsRes);
+      setOutreachSettings(settingsRes.settings);
+      // Also check AI status once to default draft mode smartly
+      apiFetch('/auth/status')
+        .then((st) => {
+          if (st?.provider?.configured) setDraftMode((prev) => (prev === 'template' ? 'ai' : prev));
+        })
+        .catch(() => {});
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message || 'Could not load leads' });
+    } finally {
+      setLoading(false);
+    }
+  }, [search, statusFilter, onlyNoWebsiteFilter]);
+
+  useEffect(() => {
+    const timer = setTimeout(loadAll, 180);
+    return () => clearTimeout(timer);
+  }, [loadAll]);
+
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    const eligible = leads.filter((l) => !l.optedOut);
+    if (selectedIds.size === eligible.length && eligible.length > 0) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(eligible.map((l) => l.id)));
+    }
+  };
+
+  const handleDiscover = async (e) => {
+    e.preventDefault();
+    setDiscovering(true);
+    setFeedback(null);
+    // Immediately point the live embedded Google Map to the exact query & city
+    const combinedQuery = [discoverForm.query.trim(), discoverForm.location.trim()]
+      .filter(Boolean)
+      .join(' in ');
+    if (combinedQuery) setMapQuery(combinedQuery);
+    try {
+      const endpoint = discoverForm.provider === 'google' ? '/leads/discover' : '/leads/discover-free';
+      const label = discoverForm.provider === 'google' ? 'Google Places' : 'OpenStreetMap (Free)';
+      const res = await apiFetch(endpoint, {
+        method: 'POST',
+        body: {
+          query: discoverForm.query,
+          location: discoverForm.location,
+          maxResults: Number(discoverForm.maxResults),
+          onlyNoWebsite: discoverForm.onlyNoWebsite,
+        },
+      });
+      setFeedback({
+        type: 'success',
+        text: `${label} returned ${res.resultsCount} results: ${res.added} added, ${res.duplicates} skipped`,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleAddLead = async (e) => {
+    e.preventDefault();
+    setAdding(true);
+    setFeedback(null);
+    try {
+      await apiFetch('/leads', {
+        method: 'POST',
+        body: { ...addForm, rating: addForm.rating ? Number(addForm.rating) : null },
+      });
+      setAddForm({
+        businessName: '',
+        category: '',
+        city: '',
+        phone: '',
+        email: '',
+        websiteUrl: '',
+        rating: '',
+        notes: '',
+      });
+      setFeedback({ type: 'success', text: 'Lead added' });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const handleCsvImport = async (e) => {
+    e.preventDefault();
+    setImporting(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/leads/import-csv', {
+        method: 'POST',
+        body: { csvText },
+      });
+      setCsvText('');
+      setFeedback({
+        type: 'success',
+        text: `Imported ${res.added} leads (${res.skipped} duplicates skipped)`,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleCsvFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setCsvText(String(reader.result || ''));
+    reader.readAsText(file);
+  };
+
+  const handleStatusChange = async (leadId, newStatus) => {
+    try {
+      await apiFetch(`/leads/${leadId}`, {
+        method: 'PATCH',
+        body: { status: newStatus, ...(newStatus === 'opted_out' ? { optedOut: true } : {}) },
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleDeleteLead = async (leadId) => {
+    try {
+      await apiFetch(`/leads/${leadId}`, { method: 'DELETE' });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(leadId);
+        return next;
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleGenerate = async (leadIds, channels, overrideMode) => {
+    if (!leadIds.length) return;
+    setGenerating(true);
+    setFeedback(null);
+    const chosenMode = overrideMode || draftMode;
+    try {
+      const res = await apiFetch('/outreach/generate', {
+        method: 'POST',
+        body: {
+          leadIds: leadIds.slice(0, 15),
+          channels,
+          sequenceStep,
+          mode: chosenMode,
+        },
+      });
+      const errNote = res.errors?.length ? ` · ${res.errors.length} failed` : '';
+      setFeedback({
+        type: res.createdCount > 0 ? 'success' : 'error',
+        text: `Created ${res.createdCount} ${chosenMode === 'template' ? 'template' : 'AI'} draft(s)${errNote}`,
+      });
+      setSelectedIds(new Set());
+      await loadAll();
+      if (res.createdCount > 0) setTimeout(() => navigate('/outreach'), 450);
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleEnrich = async (leadIds) => {
+    if (!leadIds.length) return;
+    setEnriching(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/leads/enrich', {
+        method: 'POST',
+        body: { leadIds: leadIds.slice(0, 20) },
+      });
+      setFeedback({
+        type: res.updatedCount > 0 ? 'success' : 'error',
+        text:
+          res.updatedCount > 0
+            ? `Found ${res.foundPhones} phone(s) and ${res.foundEmails} email(s) across ${res.checked} checked lead(s)`
+            : `No public phone or email listed online for the ${res.checked} checked lead(s) — tap Google Search on the row to look up manually`,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setEnriching(false);
+    }
+  };
+
+  const handleSaveInlineContact = async () => {
+    if (!editingContact) return;
+    const { id, field, value } = editingContact;
+    setEditingContact(null);
+    try {
+      await apiFetch(`/leads/${id}`, {
+        method: 'PATCH',
+        body: { [field]: value.trim() },
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-[1440px] space-y-6 p-6 pb-28 md:p-8 md:pb-28">
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-4 border-b border-[#f5c518]/20 pb-6 sm:flex-row sm:items-end">
+        <div>
+          <h1 className="font-display text-4xl font-bold uppercase leading-none tracking-[0.04em] text-[#f5f3ed]">
+            Client Leads
+          </h1>
+          <p className="mt-1.5 text-sm text-[#a6a295]">
+            Local businesses from Google Places and CSV imports, ranked by missing website
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/outreach/export"
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#f5c518]/28 bg-[#0c0b08] px-3.5 text-xs text-[#f5f3ed] transition-colors duration-150 hover:bg-[#17150f]"
+          >
+            <Download className="h-4 w-4 text-[#a6a295]" strokeWidth={1.5} />
+            Export CSV
+          </a>
+          <Link
+            to="/outreach"
+            className="inline-flex h-9 items-center gap-2 rounded-lg gold-btn hud-chamfer-sm px-4 text-xs transition-colors duration-150 hover:bg-[#ffcf29]"
+          >
+            Outreach queue
+            <span className="tabular font-mono text-xs opacity-70">
+              {(stats?.queue?.drafts || 0) + (stats?.queue?.approved || 0)}
+            </span>
+          </Link>
+        </div>
+      </div>
+
+      {/* 4 compact stat cards */}
+      <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="rounded-xl border border-[#f5c518]/20 bg-[#0c0b08] p-5">
+          <div className="text-xs text-[#7c786c]">Total leads</div>
+          <div className="tabular mt-2 text-[28px] font-medium leading-none text-[#f5f3ed]">
+            {stats?.leads?.total ?? 0}
+          </div>
+          <div className="mt-2 text-xs text-[#a6a295]">{stats?.leads?.new ?? 0} new</div>
+        </div>
+        <div className="rounded-xl border border-[#f5c518]/20 bg-[#0c0b08] p-5">
+          <div className="flex items-center gap-2 text-xs text-[#7c786c]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#f5c518]" />
+            No website
+          </div>
+          <div className="tabular mt-2 text-[28px] font-medium leading-none text-[#f5f3ed]">
+            {stats?.leads?.noWebsite ?? 0}
+          </div>
+          <div className="mt-2 text-xs text-[#a6a295]">Primary targets</div>
+        </div>
+        <div className="rounded-xl border border-[#f5c518]/20 bg-[#0c0b08] p-5">
+          <div className="text-xs text-[#7c786c]">Contacted</div>
+          <div className="tabular mt-2 text-[28px] font-medium leading-none text-[#f5f3ed]">
+            {stats?.leads?.contacted ?? 0}
+          </div>
+          <div className="mt-2 text-xs text-[#a6a295]">
+            {stats?.leads?.replied ?? 0} replied · {stats?.leads?.won ?? 0} won
+          </div>
+        </div>
+        <div className="rounded-xl border border-[#f5c518]/20 bg-[#0c0b08] p-5">
+          <div className="text-xs text-[#7c786c]">Sent today</div>
+          <div className="tabular mt-2 text-[28px] font-medium leading-none text-[#f5f3ed]">
+            {(stats?.today?.emailSentToday ?? 0) + (stats?.today?.whatsappSentToday ?? 0)}
+          </div>
+          <div className="mt-2 text-xs text-[#a6a295]">
+            Of {(stats?.today?.dailyEmailCap ?? 25) + (stats?.today?.dailyWhatsappCap ?? 20)} cap
+          </div>
+        </div>
+      </section>
+
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-xs ${
+            feedback.type === 'success'
+              ? 'border-[#52c48a]/30 bg-[#52c48a]/10 text-[#9ae0be]'
+              : 'border-[#e5484d]/30 bg-[#e5484d]/10 text-[#f3a3a6]'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+            <X className="h-4 w-4" strokeWidth={1.5} />
+          </button>
+        </div>
+      )}
+
+      {/* Acquisition panel */}
+      <section className="rounded-xl border border-[#f5c518]/20 bg-[#0c0b08] p-5">
+        <div className="mb-4 flex flex-wrap gap-1 border-b border-[#f5c518]/20 pb-3">
+          {[
+            { id: 'discover', label: 'Find Businesses', icon: Search },
+            { id: 'add', label: 'Manual entry', icon: Plus },
+            { id: 'csv', label: 'Import CSV', icon: Upload },
+          ].map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActivePanel(activePanel === id ? null : id)}
+              className={`relative inline-flex h-8 items-center gap-2 rounded-lg px-3 text-xs transition-colors duration-150 ${
+                activePanel === id
+                  ? 'font-medium text-[#050504]'
+                  : 'text-[#a6a295] hover:text-[#f5f3ed]'
+              }`}
+            >
+              {activePanel === id && (
+                <motion.span
+                  layoutId="leads-acq-pill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-0 rounded-lg bg-[#f5c518]"
+                  aria-hidden="true"
+                />
+              )}
+              <Icon className="relative z-10 h-4 w-4" strokeWidth={1.5} />
+              <span className="relative z-10">{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {activePanel === 'discover' && (
+          <form onSubmit={handleDiscover} className="space-y-4">
+            {/* Free OpenStreetMap vs Google Places switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded border border-[#f5c518]/25 bg-[#050504] p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setDiscoverForm((f) => ({ ...f, provider: 'free' }))}
+                  className={`rounded px-3 py-1 font-medium transition-colors ${
+                    discoverForm.provider === 'free'
+                      ? 'bg-[#f5c518] text-[#050504]'
+                      : 'text-[#a6a295] hover:text-[#f5f3ed]'
+                  }`}
+                >
+                  Free Search (No API Key)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDiscoverForm((f) => ({ ...f, provider: 'google' }))}
+                  className={`rounded px-3 py-1 font-medium transition-colors ${
+                    discoverForm.provider === 'google'
+                      ? 'bg-[#f5c518] text-[#050504]'
+                      : 'text-[#a6a295] hover:text-[#f5f3ed]'
+                  }`}
+                >
+                  Google Places API
+                </button>
+              </div>
+              <span className="font-mono text-[11px] text-[#7c786c]">
+                {discoverForm.provider === 'free'
+                  ? 'Powered by OpenStreetMap · $0 forever'
+                  : 'Requires Google Cloud Places API (New) key'}
+              </span>
+            </div>
+
+            {discoverForm.provider === 'google' && !outreachSettings?.googlePlacesConfigured && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3.5 py-2.5 text-xs text-[#a6a295]">
+                <span className="flex items-center gap-2">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]" />
+                  Google Places API key is not configured — switch to Free Search or add your key
+                </span>
+                <Link
+                  to="/outreach?tab=settings"
+                  className="font-medium text-[#f5f3ed] underline underline-offset-4"
+                >
+                  Open setup
+                </Link>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-mono text-[#7c786c]">Quick pick niche:</div>
+              <div className="flex flex-wrap gap-1.5">
+                {NICHE_PRESETS.map((niche) => (
+                  <button
+                    key={niche}
+                    type="button"
+                    onClick={() => setDiscoverForm((f) => ({ ...f, query: niche }))}
+                    className={`rounded border px-2.5 py-1 text-xs transition-colors ${
+                      discoverForm.query === niche
+                        ? 'border-[#f5c518] bg-[#f5c518]/15 text-[#f5c518]'
+                        : 'border-[#f5c518]/20 bg-[#050504] text-[#a6a295] hover:border-[#f5c518]/50 hover:text-[#f5f3ed]'
+                    }`}
+                  >
+                    {niche}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs text-[#a6a295]" htmlFor="gpQuery">
+                  Niche
+                </label>
+                <input
+                  id="gpQuery"
+                  required
+                  value={discoverForm.query}
+                  onChange={(e) => setDiscoverForm((f) => ({ ...f, query: e.target.value }))}
+                  placeholder="Dentists"
+                  className="h-9 w-full rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs text-[#a6a295]" htmlFor="gpLoc">
+                  City
+                </label>
+                <input
+                  id="gpLoc"
+                  required
+                  value={discoverForm.location}
+                  onChange={(e) => setDiscoverForm((f) => ({ ...f, location: e.target.value }))}
+                  placeholder="Bengaluru"
+                  className="h-9 w-full rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs text-[#a6a295]" htmlFor="gpMax">
+                  Max results
+                </label>
+                <input
+                  id="gpMax"
+                  type="number"
+                  min="1"
+                  max="20"
+                  value={discoverForm.maxResults}
+                  onChange={(e) => setDiscoverForm((f) => ({ ...f, maxResults: e.target.value }))}
+                  className="tabular h-9 w-full rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 font-mono text-sm text-[#f5f3ed] focus:border-[#f5c518]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#a6a295]">
+                <input
+                  type="checkbox"
+                  checked={discoverForm.onlyNoWebsite}
+                  onChange={(e) =>
+                    setDiscoverForm((f) => ({ ...f, onlyNoWebsite: e.target.checked }))
+                  }
+                  className="h-4 w-4 accent-[#f5c518]"
+                />
+                Only businesses without a website
+              </label>
+
+              <button
+                type="submit"
+                disabled={discovering}
+                className="inline-flex h-9 items-center gap-2 rounded-lg gold-btn hud-chamfer-sm px-4 text-xs transition-colors duration-150 hover:bg-[#ffcf29] disabled:opacity-50"
+              >
+                {discovering ? 'Searching' : 'Search & Show on Map'}
+              </button>
+            </div>
+
+            {/* Live Interactive Google Maps Viewer (no API key required!) */}
+            {mapQuery && (
+              <div className="hud-panel hud-reticle mt-4 overflow-hidden rounded-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f5c518]/20 bg-[#080806] px-3.5 py-2 text-xs">
+                  <div className="flex items-center gap-2 font-mono text-[11px] text-[#f5c518]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#52c48a]" />
+                    <span className="truncate">GOOGLE MAPS · {mapQuery.toUpperCase()}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMapDark((d) => !d)}
+                      className="rounded border border-[#f5c518]/25 bg-[#0c0b08] px-2 py-1 font-mono text-[10px] uppercase text-[#a6a295] hover:text-[#f5c518]"
+                    >
+                      {mapDark ? 'Standard Map' : 'Dark HUD Map'}
+                    </button>
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapQuery)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-[#f5c518]/30 bg-[#f5c518]/12 px-2.5 py-1 font-mono text-[10px] uppercase text-[#f5c518] hover:bg-[#f5c518]/22"
+                    >
+                      Open Full Map
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setMapQuery('')}
+                      className="rounded p-1 text-[#7c786c] hover:text-[#f5f3ed]"
+                      title="Hide map"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="relative h-[320px] w-full bg-[#050504] sm:h-[380px]">
+                  <iframe
+                    title={`Google Maps search for ${mapQuery}`}
+                    src={`https://maps.google.com/maps?q=${encodeURIComponent(mapQuery)}&t=&z=13&ie=UTF8&iwloc=&output=embed`}
+                    loading="lazy"
+                    referrerPolicy="no-referrer-when-downgrade"
+                    className="h-full w-full border-0 transition-all duration-300"
+                    style={
+                      mapDark
+                        ? { filter: 'invert(92%) hue-rotate(180deg) contrast(0.95) saturate(0.8)' }
+                        : undefined
+                    }
+                    allowFullScreen
+                  />
+                </div>
+              </div>
+            )}
+          </form>
+        )}
+
+        {activePanel === 'add' && (
+          <form onSubmit={handleAddLead} className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <input
+              required
+              placeholder="Business name"
+              value={addForm.businessName}
+              onChange={(e) => setAddForm((f) => ({ ...f, businessName: e.target.value }))}
+              className="h-9 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+            />
+            <input
+              placeholder="Category"
+              value={addForm.category}
+              onChange={(e) => setAddForm((f) => ({ ...f, category: e.target.value }))}
+              className="h-9 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+            />
+            <input
+              placeholder="City"
+              value={addForm.city}
+              onChange={(e) => setAddForm((f) => ({ ...f, city: e.target.value }))}
+              className="h-9 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+            />
+            <input
+              placeholder="Phone"
+              value={addForm.phone}
+              onChange={(e) => setAddForm((f) => ({ ...f, phone: e.target.value }))}
+              className="h-9 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 font-mono text-sm text-[#f5f3ed] placeholder:font-sans placeholder:text-[#7c786c] focus:border-[#f5c518]"
+            />
+            <input
+              type="email"
+              placeholder="Email"
+              value={addForm.email}
+              onChange={(e) => setAddForm((f) => ({ ...f, email: e.target.value }))}
+              className="h-9 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+            />
+            <input
+              placeholder="Website URL (blank if none)"
+              value={addForm.websiteUrl}
+              onChange={(e) => setAddForm((f) => ({ ...f, websiteUrl: e.target.value }))}
+              className="h-9 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+            />
+            <input
+              placeholder="Notes"
+              value={addForm.notes}
+              onChange={(e) => setAddForm((f) => ({ ...f, notes: e.target.value }))}
+              className="h-9 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518] md:col-span-2"
+            />
+            <button
+              type="submit"
+              disabled={adding}
+              className="h-9 rounded-lg gold-btn hud-chamfer-sm px-4 text-xs transition-colors duration-150 hover:bg-[#ffcf29] disabled:opacity-50"
+            >
+              {adding ? 'Saving' : 'Save lead'}
+            </button>
+          </form>
+        )}
+
+        {activePanel === 'csv' && (
+          <form onSubmit={handleCsvImport} className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#a6a295]">
+              <span>Paste CSV or choose a file with a businessName column</span>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setCsvText(CSV_TEMPLATE)}
+                  className="text-[#f5f3ed] underline underline-offset-4"
+                >
+                  Load sample
+                </button>
+                <label className="cursor-pointer rounded-lg border border-[#f5c518]/28 bg-[#17150f] px-3 py-1.5 text-xs text-[#f5f3ed] hover:bg-[#1f1c12]">
+                  Choose file
+                  <input type="file" accept=".csv,text/csv" onChange={handleCsvFile} className="hidden" />
+                </label>
+              </div>
+            </div>
+            <textarea
+              required
+              rows={5}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              placeholder={CSV_TEMPLATE}
+              className="w-full rounded-lg border border-[#f5c518]/22 bg-[#030302] p-3 font-mono text-xs text-[#f5f3ed] placeholder:text-[#636369] focus:border-[#f5c518]"
+            />
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={importing || !csvText.trim()}
+                className="h-9 rounded-lg gold-btn hud-chamfer-sm px-4 text-xs transition-colors duration-150 hover:bg-[#ffcf29] disabled:opacity-50"
+              >
+                {importing ? 'Importing' : 'Import CSV'}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[220px] flex-1">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7c786c]"
+            strokeWidth={1.5}
+          />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search"
+            className="h-9 w-full rounded-lg border border-[#f5c518]/20 bg-[#0c0b08] pl-9 pr-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+          />
+        </div>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="h-9 rounded-lg border border-[#f5c518]/20 bg-[#0c0b08] px-3 text-xs text-[#f5f3ed] focus:border-[#f5c518]"
+        >
+          <option value="all">All statuses</option>
+          <option value="new">New</option>
+          <option value="drafted">Drafted</option>
+          <option value="approved">Approved</option>
+          <option value="contacted">Contacted</option>
+          <option value="replied">Replied</option>
+          <option value="won">Won</option>
+          <option value="not_interested">Not interested</option>
+          <option value="opted_out">Opted out</option>
+        </select>
+
+        <button
+          type="button"
+          onClick={() => setOnlyNoWebsiteFilter((v) => !v)}
+          className={`h-9 rounded-lg border px-3 text-xs transition-colors duration-150 ${
+            onlyNoWebsiteFilter
+              ? 'border-[#f5c518]/50 bg-[#17150f] text-[#f5f3ed]'
+              : 'border-[#f5c518]/20 bg-[#0c0b08] text-[#a6a295] hover:text-[#f5f3ed]'
+          }`}
+        >
+          No site only
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setOnlyWithContactFilter((v) => !v)}
+          className={`h-9 rounded-lg border px-3 text-xs transition-colors duration-150 ${
+            onlyWithContactFilter
+              ? 'border-[#52c48a]/50 bg-[#52c48a]/12 text-[#9ae0be]'
+              : 'border-[#f5c518]/20 bg-[#0c0b08] text-[#a6a295] hover:text-[#f5f3ed]'
+          }`}
+        >
+          Has Phone / Email
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleSelectAll}
+          className="h-9 rounded-lg border border-[#f5c518]/20 bg-[#0c0b08] px-3 text-xs text-[#a6a295] hover:text-[#f5f3ed]"
+        >
+          {selectedIds.size > 0 ? 'Clear' : 'Select all'}
+        </button>
+      </div>
+
+      {/* Aligned tabular leads table */}
+      {loading ? (
+        <div className="space-y-2">
+          <div className="h-14 rounded-lg bg-[#0c0b08]" />
+          <div className="h-14 rounded-lg bg-[#0c0b08]" />
+        </div>
+      ) : leads.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[#f5c518]/22 bg-[#0c0b08] px-6 py-12 text-center">
+          <p className="text-sm text-[#f5f3ed]">No leads yet</p>
+          <p className="mt-1 text-xs text-[#7c786c]">
+            Run a Google Places search, add a business manually, or import a CSV above
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Mobile / Android card layout (no horizontal scroll!) */}
+          <div className="space-y-3 md:hidden">
+            {leads
+              .filter((l) => !onlyWithContactFilter || l.phone || l.email)
+              .map((lead) => {
+              const isSelected = selectedIds.has(lead.id);
+              return (
+                <div
+                  key={lead.id}
+                  className={`hud-panel hud-chamfer-sm space-y-3 p-4 ${
+                    isSelected ? 'border-[#f5c518]' : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <label className="flex min-w-0 flex-1 items-start gap-3">
+                      <input
+                        type="checkbox"
+                        disabled={lead.optedOut}
+                        checked={isSelected}
+                        onChange={() => toggleSelect(lead.id)}
+                        className="mt-1 h-5 w-5 shrink-0 accent-[#f5c518]"
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate font-display text-lg font-bold uppercase leading-tight text-[#f5f3ed]">
+                          {lead.businessName}
+                        </div>
+                        <div className="mt-0.5 text-xs text-[#a6a295]">
+                          {[lead.category, lead.city].filter(Boolean).join(' · ')}
+                        </div>
+                      </div>
+                    </label>
+                    <span className="tabular shrink-0 border border-[#f5c518]/30 bg-[#050504] px-2 py-0.5 font-mono text-xs text-[#f5c518]">
+                      {lead.priorityScore}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    {lead.hasWebsite ? (
+                      <a
+                        href={lead.websiteUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[#a6a295]"
+                      >
+                        Has site <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[#f5c518]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#f5c518]" />
+                        No website yet
+                      </span>
+                    )}
+                    <select
+                      value={lead.status}
+                      onChange={(e) => handleStatusChange(lead.id, e.target.value)}
+                      className="h-8 rounded border border-[#f5c518]/25 bg-[#050504] px-2 text-xs text-[#f5f3ed]"
+                    >
+                      <option value="new">New</option>
+                      <option value="drafted">Drafted</option>
+                      <option value="approved">Approved</option>
+                      <option value="contacted">Contacted</option>
+                      <option value="replied">Replied</option>
+                      <option value="won">Won</option>
+                      <option value="not_interested">Not interested</option>
+                      <option value="opted_out">Opted out</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1 border-t border-[#f5c518]/12 pt-2 font-mono text-xs text-[#a6a295]">
+                    <div className="truncate">{lead.email || 'No email'}</div>
+                    <div>{lead.phone || 'No phone'}</div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={enriching}
+                      onClick={() => handleEnrich([lead.id])}
+                      className="flex h-10 items-center justify-center gap-1.5 border border-[#f5c518]/30 bg-[#050504] text-xs text-[#f5c518] disabled:opacity-50"
+                    >
+                      <PhoneCall className="h-3.5 w-3.5" />
+                      {enriching ? 'Scanning' : 'Find Contact'}
+                    </button>
+                    {!lead.optedOut && (
+                      <button
+                        type="button"
+                        disabled={generating}
+                        onClick={() => handleGenerate([lead.id], ['email', 'whatsapp'])}
+                        className="gold-btn hud-chamfer-sm h-10 text-xs disabled:opacity-50"
+                      >
+                        Draft Pitch
+                      </button>
+                    )}
+                    {lead.whatsappUrl && !lead.optedOut ? (
+                      <a
+                        href={lead.whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="col-span-2 flex h-10 items-center justify-center gap-1.5 border border-[#52c48a]/40 bg-[#52c48a]/12 text-xs font-medium text-[#9ae0be]"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        Open WhatsApp
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop aligned tabular table */}
+          <div className="hidden overflow-x-auto rounded-xl border border-[#f5c518]/20 bg-[#0c0b08] md:block">
+          <table className="w-full min-w-[780px] border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-[#f5c518]/20 text-xs font-normal text-[#7c786c]">
+                <th className="w-10 py-3 pl-4 pr-2 font-normal" />
+                <th className="py-3 pr-4 font-normal">Business</th>
+                <th className="py-3 pr-4 font-normal">Website</th>
+                <th className="py-3 pr-4 font-normal">Contact</th>
+                <th className="w-20 py-3 pr-4 text-right font-normal">Score</th>
+                <th className="w-36 py-3 pr-4 font-normal">Status</th>
+                <th className="w-40 py-3 pl-2 pr-4 text-right font-normal">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#f5c518]/12">
+              {leads
+                .filter((l) => !onlyWithContactFilter || l.phone || l.email)
+                .map((lead) => {
+                const isSelected = selectedIds.has(lead.id);
+                return (
+                  <tr
+                    key={lead.id}
+                    className={`transition-colors duration-150 ${
+                      isSelected ? 'bg-[#17150f]' : 'hover:bg-[#14120c]'
+                    }`}
+                  >
+                    <td className="py-3 pl-4 pr-2 align-middle">
+                      <input
+                        type="checkbox"
+                        disabled={lead.optedOut}
+                        checked={isSelected}
+                        onChange={() => toggleSelect(lead.id)}
+                        className="h-4 w-4 accent-[#f5c518]"
+                        aria-label={`Select ${lead.businessName}`}
+                      />
+                    </td>
+                    <td className="py-3 pr-4 align-middle">
+                      <div className="font-medium text-[#f5f3ed]">{lead.businessName}</div>
+                      <div className="mt-0.5 text-xs text-[#7c786c]">
+                        {[lead.category, lead.city, typeof lead.rating === 'number' ? `${lead.rating} (${lead.reviewCount ?? 0})` : null]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </td>
+                    <td className="py-3 pr-4 align-middle text-xs">
+                      {lead.hasWebsite ? (
+                        <a
+                          href={lead.websiteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[#a6a295] hover:text-[#f5f3ed]"
+                        >
+                          Has site
+                          <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-[#f5f3ed]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#f5c518]" />
+                          No site
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 align-middle font-mono text-xs text-[#a6a295]">
+                      {editingContact?.id === lead.id && editingContact.field === 'email' ? (
+                        <input
+                          autoFocus
+                          type="email"
+                          value={editingContact.value}
+                          onChange={(e) =>
+                            setEditingContact((ec) => ({ ...ec, value: e.target.value }))
+                          }
+                          onBlur={handleSaveInlineContact}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveInlineContact();
+                            if (e.key === 'Escape') setEditingContact(null);
+                          }}
+                          placeholder="name@business.com"
+                          className="h-7 w-full rounded border border-[#f5c518] bg-[#050504] px-2 text-xs text-[#f5f3ed]"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingContact({
+                              id: lead.id,
+                              field: 'email',
+                              value: lead.email || '',
+                            })
+                          }
+                          title="Click to add or edit email"
+                          className="block max-w-[200px] truncate text-left hover:text-[#f5c518]"
+                        >
+                          {lead.email || '+ Add email'}
+                        </button>
+                      )}
+                      {editingContact?.id === lead.id && editingContact.field === 'phone' ? (
+                        <input
+                          autoFocus
+                          type="text"
+                          value={editingContact.value}
+                          onChange={(e) =>
+                            setEditingContact((ec) => ({ ...ec, value: e.target.value }))
+                          }
+                          onBlur={handleSaveInlineContact}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveInlineContact();
+                            if (e.key === 'Escape') setEditingContact(null);
+                          }}
+                          placeholder="+91… or +1…"
+                          className="mt-1 h-7 w-full rounded border border-[#f5c518] bg-[#050504] px-2 text-xs text-[#f5f3ed]"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingContact({
+                              id: lead.id,
+                              field: 'phone',
+                              value: lead.phone || '',
+                            })
+                          }
+                          title="Click to add or edit phone / WhatsApp"
+                          className="mt-0.5 block text-left text-[#7c786c] hover:text-[#f5c518]"
+                        >
+                          {lead.phone || '+ Add phone'}
+                        </button>
+                      )}
+                    </td>
+                    <td className="tabular py-3 pr-4 text-right align-middle font-mono text-xs text-[#f5f3ed]">
+                      {lead.priorityScore}
+                    </td>
+                    <td className="py-3 pr-4 align-middle">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: STATUS_DOT[lead.status] || '#7c786c' }}
+                        />
+                        <select
+                          value={lead.status}
+                          onChange={(e) => handleStatusChange(lead.id, e.target.value)}
+                          className="rounded border border-transparent bg-transparent py-1 text-xs text-[#f5f3ed] hover:bg-[#17150f] focus:border-[#f5c518]"
+                        >
+                          <option value="new">New</option>
+                          <option value="drafted">Drafted</option>
+                          <option value="approved">Approved</option>
+                          <option value="contacted">Contacted</option>
+                          <option value="replied">Replied</option>
+                          <option value="won">Won</option>
+                          <option value="not_interested">Not interested</option>
+                          <option value="opted_out">Opted out</option>
+                        </select>
+                      </div>
+                    </td>
+                    <td className="py-3 pl-2 pr-4 text-right align-middle">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          disabled={enriching}
+                          onClick={() => handleEnrich([lead.id])}
+                          title="Auto-find public phone & email"
+                          className="flex h-7 w-7 items-center justify-center rounded-md border border-[#f5c518]/25 bg-[#050504] text-[#f5c518] transition-colors hover:bg-[#f5c518]/15 disabled:opacity-40"
+                        >
+                          <PhoneCall className="h-3.5 w-3.5" strokeWidth={1.6} />
+                        </button>
+                        {!lead.phone && !lead.email && (
+                          <a
+                            href={`https://www.google.com/search?q=${encodeURIComponent(`${lead.businessName} ${lead.city || ''} phone contact`)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Search Google for phone / contact"
+                            className="flex h-7 w-7 items-center justify-center rounded-md text-[#7c786c] hover:bg-[#17150f] hover:text-[#f5c518]"
+                          >
+                            <Search className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          </a>
+                        )}
+                        {!lead.optedOut && (
+                          <button
+                            type="button"
+                            disabled={generating}
+                            onClick={() => handleGenerate([lead.id], ['email', 'whatsapp'])}
+                            className="h-7 rounded-md border border-[#f5c518]/22 bg-[#17150f] px-2.5 text-xs text-[#f5f3ed] transition-colors duration-150 hover:bg-[#1f1c12] disabled:opacity-50"
+                          >
+                            Draft
+                          </button>
+                        )}
+                        {lead.whatsappUrl && !lead.optedOut && (
+                          <a
+                            href={lead.whatsappUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open in WhatsApp"
+                            className="flex h-7 w-7 items-center justify-center rounded-md text-[#7c786c] hover:bg-[#17150f] hover:text-[#f5f3ed]"
+                          >
+                            <MessageCircle className="h-4 w-4" strokeWidth={1.5} />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLead(lead.id)}
+                          title="Delete"
+                          className="flex h-7 w-7 items-center justify-center rounded-md text-[#7c786c] hover:bg-[#e5484d]/15 hover:text-[#e5484d]"
+                        >
+                          <Trash2 className="h-4 w-4" strokeWidth={1.5} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        </>
+      )}
+
+      {/* Flat sticky batch bar */}
+      <AnimatePresence>
+        {selectedIds.size > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 24, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.97 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+            className="fixed bottom-20 left-1/2 z-30 flex w-[calc(100%-24px)] max-w-3xl -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f5c518]/40 bg-[#0c0b08] px-4 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.75)] lg:bottom-6"
+          >
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="tabular font-medium text-[#f5f3ed]">{selectedIds.size} selected</span>
+            <select
+              value={draftMode}
+              onChange={(e) => setDraftMode(e.target.value)}
+              className="h-8 rounded-lg border border-[#f5c518]/25 bg-[#030302] px-2.5 text-xs text-[#f5c518]"
+            >
+              <option value="template">Instant Template (No key needed)</option>
+              <option value="ai">AI Personalized</option>
+            </select>
+            <select
+              value={sequenceStep}
+              onChange={(e) => setSequenceStep(Number(e.target.value))}
+              className="h-8 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-2.5 text-xs text-[#f5f3ed]"
+            >
+              <option value={1}>Step 1 · Initial pitch</option>
+              <option value={2}>Step 2 · Follow-up</option>
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={enriching}
+              onClick={() => handleEnrich([...selectedIds])}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#f5c518]/35 bg-[#f5c518]/12 px-3 text-xs font-medium text-[#f5c518] hover:bg-[#f5c518]/20 disabled:opacity-50"
+            >
+              <PhoneCall className="h-3.5 w-3.5" strokeWidth={1.6} />
+              {enriching ? 'Scanning…' : 'Find Contacts'}
+            </button>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => handleGenerate([...selectedIds], ['email'])}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#f5c518]/28 bg-[#17150f] px-3 text-xs text-[#f5f3ed] hover:bg-[#1f1c12] disabled:opacity-50"
+            >
+              <Mail className="h-4 w-4 text-[#a6a295]" strokeWidth={1.5} />
+              Email
+            </button>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => handleGenerate([...selectedIds], ['whatsapp'])}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#f5c518]/28 bg-[#17150f] px-3 text-xs text-[#f5f3ed] hover:bg-[#1f1c12] disabled:opacity-50"
+            >
+              <MessageCircle className="h-4 w-4 text-[#a6a295]" strokeWidth={1.5} />
+              WhatsApp
+            </button>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => handleGenerate([...selectedIds], ['email', 'whatsapp'])}
+              className="inline-flex h-8 items-center rounded-lg gold-btn hud-chamfer-sm px-3.5 text-xs hover:bg-[#ffcf29] disabled:opacity-50"
+            >
+              {generating ? 'Drafting' : 'Draft both'}
+            </button>
+          </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

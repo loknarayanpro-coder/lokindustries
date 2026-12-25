@@ -1,0 +1,384 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", "Inter", system-ui, sans-serif;
+  --font-hud: "Rajdhani", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --bg-deep: #030302;
+  --bg-page: #060604;
+  --bg-card: #0c0b08;
+  --bg-raised: #17150f;
+  --border-hairline: rgba(245, 243, 237, 0.09);
+  --border-gold: rgba(245, 197, 24, 0.28);
+  --border-gold-strong: rgba(245, 197, 24, 0.65);
+  --text-primary: #f5f3ed;
+  --text-secondary: #a8a391;
+  --text-muted: #787364;
+  --gold: #f5c518;
+  --gold-bright: #ffd43b;
+  --gold-dim: #b89210;
+  --positive: #52c48a;
+  --warning: #f59e0b;
+  --negative: #e5484d;
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html,
+body,
+#root {
+  min-height: 100dvh;
+  background-color: var(--bg-deep);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-hud {
+  font-family: var(--font-hud);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature Eugenius dot-matrix gold halftone texture */
+.gold-dots-bg {
+  background-image: radial-gradient(rgba(245, 197, 24, 0.38) 1.4px, transparent 1.4px);
+  background-size: 12px 12px;
+}
+
+/* Subtle perspective architectural floor grid */
+.gold-grid-bg {
+  background-image:
+    linear-gradient(rgba(245, 197, 24, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(245, 197, 24, 0.09) 1px, transparent 1px);
+  background-size: 72px 72px;
+}
+
+/* Chamfered tactical HUD card */
+.hud-panel {
+  background: rgba(11, 10, 7, 0.88);
+  border: 1px solid rgba(245, 197, 24, 0.24);
+  box-shadow: inset 0 1px 0 rgba(245, 197, 24, 0.12);
+}
+
+.hud-chamfer {
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+}
+
+.hud-chamfer-sm {
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+}
+
+.gold-node {
+  background: rgba(10, 9, 6, 0.9);
+  border: 1px solid rgba(245, 197, 24, 0.35);
+  transition: border-color 180ms var(--ease-ui), background-color 180ms var(--ease-ui), transform 180ms var(--ease-ui);
+}
+
+.gold-node:hover {
+  border-color: #f5c518;
+  background: rgba(24, 21, 13, 0.96);
+  transform: translateY(-2px);
+}
+
+.gold-btn {
+  position: relative;
+  overflow: hidden;
+  background-color: #f5c518;
+  color: #050504;
+  font-family: var(--font-hud);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: background-color 150ms var(--ease-ui), transform 150ms var(--ease-ui), box-shadow 200ms var(--ease-ui);
+}
+
+.gold-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.55) 50%, transparent 75%);
+  transform: translateX(-120%);
+  transition: transform 520ms var(--ease-ui);
+  pointer-events: none;
+}
+
+.gold-btn:hover::after {
+  transform: translateX(120%);
+}
+
+.gold-btn:hover {
+  background-color: #ffd43b;
+  box-shadow: 0 0 18px rgba(245, 197, 24, 0.35);
+}
+
+/* Subtle global desktop horizontal scan beam */
+@keyframes page-beam {
+  0% { transform: translateY(-20vh); opacity: 0; }
+  12% { opacity: 0.35; }
+  88% { opacity: 0.35; }
+  100% { transform: translateY(110vh); opacity: 0; }
+}
+
+.page-beam {
+  animation: page-beam 9s linear infinite;
+}
+
+/* Subtle hover glow + lift on HUD cards */
+.hud-panel {
+  transition: border-color 220ms var(--ease-ui), box-shadow 220ms var(--ease-ui), transform 220ms var(--ease-ui);
+}
+.hud-panel:hover {
+  border-color: rgba(245, 197, 24, 0.48);
+  box-shadow: 0 0 24px rgba(245, 197, 24, 0.08), inset 0 1px 0 rgba(245, 197, 24, 0.18);
+}
+
+/* Animated diagonal light sweep on gold nodes */
+.gold-node {
+  position: relative;
+  overflow: hidden;
+}
+.gold-node::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, transparent 30%, rgba(245, 197, 24, 0.14) 50%, transparent 70%);
+  transform: translateX(-130%);
+  transition: transform 560ms var(--ease-ui);
+  pointer-events: none;
+}
+.gold-node:hover::before {
+  transform: translateX(130%);
+}
+
+.gold-btn:active {
+  transform: scale(0.95);
+}
+
+button:not(:disabled):active,
+a:active {
+  transform: scale(0.97);
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: rgba(245, 197, 24, 0.16);
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Futuristic corner reticles on key tactical panels */
+.hud-reticle {
+  position: relative;
+}
+.hud-reticle::before,
+.hud-reticle::after {
+  content: '';
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  border-color: rgba(245, 197, 24, 0.7);
+}
+.hud-reticle::before {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid rgba(245, 197, 24, 0.85);
+  border-left: 2px solid rgba(245, 197, 24, 0.85);
+}
+.hud-reticle::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 2px solid rgba(245, 197, 24, 0.85);
+  border-right: 2px solid rgba(245, 197, 24, 0.85);
+}
+
+/* Subtle radar scanline inside SYSTEM MAP */
+@keyframes hud-scanline {
+  0% { transform: translateY(-100%); opacity: 0; }
+  20% { opacity: 0.7; }
+  80% { opacity: 0.7; }
+  100% { transform: translateY(220%); opacity: 0; }
+}
+
+.hud-scan::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 28%;
+  background: linear-gradient(to bottom, transparent, rgba(245, 197, 24, 0.14), transparent);
+  pointer-events: none;
+  animation: hud-scanline 3.4s linear infinite;
+}
+
+/* Subtle breathing amber energy behind the hero triangle */
+@keyframes core-aura {
+  0%, 100% { opacity: 0.22; transform: scale(0.95); }
+  50% { opacity: 0.42; transform: scale(1.06); }
+}
+
+.gold-aura-pulse {
+  animation: core-aura 3.6s ease-in-out infinite;
+}
+
+/* Slow cinematic Ken Burns drift on the isometric backdrop image */
+@keyframes ken-burns {
+  0% { transform: scale(1.0) translate3d(0, 0, 0); }
+  50% { transform: scale(1.08) translate3d(-1.5%, -1%, 0); }
+  100% { transform: scale(1.0) translate3d(0, 0, 0); }
+}
+
+.ken-burns-bg {
+  animation: ken-burns 26s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Equalizer / telemetry signal waveform bars */
+@keyframes signal-bar {
+  0%, 100% { transform: scaleY(0.35); opacity: 0.45; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+.signal-bar {
+  transform-origin: bottom;
+  animation: signal-bar 1.3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-scan::after,
+  .gold-aura-pulse,
+  .ken-burns-bg,
+  .signal-bar {
+    animation: none;
+  }
+}
+
+button,
+a {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-ui);
+}
+
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 3px;
+  border: 1px solid rgba(245, 197, 24, 0.3);
+  background-color: #14120c;
+  padding: 0 5px;
+  height: 18px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: #f5c518;
+}
+
+:focus-visible {
+  outline: 2px solid rgba(245, 197, 24, 0.75);
+  outline-offset: 2px;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(245, 197, 24, 0.25) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: rgba(245, 197, 24, 0.25);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(245, 197, 24, 0.45);
+}
+
+.stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  margin-left: 4px;
+  vertical-align: middle;
+  background-color: var(--gold);
+}
+
+/* Markdown prose */
+.jarvis-prose {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+.jarvis-prose > *:first-child { margin-top: 0; }
+.jarvis-prose > *:last-child { margin-bottom: 0; }
+.jarvis-prose p { margin: 10px 0; }
+.jarvis-prose h1,
+.jarvis-prose h2,
+.jarvis-prose h3,
+.jarvis-prose h4 {
+  font-family: var(--font-display);
+  color: #f5f3ed;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin-top: 20px;
+  margin-bottom: 8px;
+}
+.jarvis-prose h1 { font-size: 22px; }
+.jarvis-prose h2 { font-size: 18px; }
+.jarvis-prose h3 { font-size: 16px; }
+.jarvis-prose ul, .jarvis-prose ol { margin: 8px 0; padding-left: 20px; }
+.jarvis-prose ul { list-style-type: disc; }
+.jarvis-prose ol { list-style-type: decimal; }
+.jarvis-prose li { margin: 4px 0; }
+.jarvis-prose a { color: #f5c518; text-decoration: underline; text-underline-offset: 3px; }
+.jarvis-prose blockquote {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border-left: 2px solid #f5c518;
+  background: rgba(245, 197, 24, 0.05);
+  color: var(--text-secondary);
+}
+.jarvis-prose table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+.jarvis-prose th, .jarvis-prose td {
+  padding: 8px 12px;
+  border: 1px solid rgba(245, 197, 24, 0.18);
+  text-align: left;
+}
+.jarvis-prose th { background: #17150f; font-weight: 600; color: #f5c518; }
+.jarvis-prose hr { border: none; border-top: 1px solid rgba(245, 197, 24, 0.16); margin: 16px 0; }
+.jarvis-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: #17150f;
+  color: #ffd43b;
+  padding: 2px 6px;
+  border-radius: 3px;
+}

@@ -1,0 +1,369 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model UserSettings {
+  id                  String   @id @default(cuid())
+  ownerEmail          String   @unique
+  ownerName           String
+  passwordHash        String
+  passwordSalt        String
+  assistantName       String   @default("LOK")
+  activePersonality   String   @default("normal")
+  responseStyle       String   @default("balanced")
+  language            String   @default("en-US")
+  theme               String   @default("dark")
+  voiceName           String?
+  voiceRate           Float    @default(1.0)
+  memoryEnabled       Boolean  @default(true)
+  memoryAutoSave      Boolean  @default(false)
+  automationEnabled   Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  sessions            Session[]
+  assistantConfigs    AssistantConfiguration[]
+  conversations       Conversation[]
+  memories            Memory[]
+  tasks               Task[]
+  reminders           Reminder[]
+  notes               Note[]
+  documents           UploadedDocument[]
+  projects            Project[]
+  toolExecutions      ToolExecution[]
+  outreachSettings    OutreachSettings?
+  leads               Lead[]
+  outreachMessages    OutreachMessage[]
+  leadSearchLogs      LeadSearchLog[]
+}
+
+model Session {
+  id          String       @id @default(cuid())
+  tokenHash   String       @unique
+  userId      String
+  user        UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userAgent   String?
+  ipAddress   String?
+  expiresAt   DateTime
+  createdAt   DateTime     @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AssistantConfiguration {
+  id                 String       @id @default(cuid())
+  userId             String
+  user               UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name               String       @default("Primary Provider")
+  providerType       String       @default("openai-compatible")
+  preset             String       @default("openai")
+  baseUrl            String       @default("https://api.openai.com/v1")
+  model              String       @default("gpt-4o-mini")
+  encryptedApiKey    String?
+  apiKeyIv           String?
+  apiKeyTag          String?
+  apiKeyLastFour     String?
+  systemInstructions String       @default("")
+  personalityMode    String       @default("normal")
+  temperature        Float        @default(0.7)
+  maxTokens          Int          @default(2048)
+  isActive           Boolean      @default(true)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  @@index([userId, isActive])
+}
+
+model Conversation {
+  id              String       @id @default(cuid())
+  userId          String
+  user            UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title           String       @default("New Conversation")
+  personalityMode String       @default("normal")
+  summary         String?
+  pinned          Boolean      @default(false)
+  archived        Boolean      @default(false)
+  projectId       String?
+  project         Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  messages        Message[]
+  toolExecutions  ToolExecution[]
+
+  @@index([userId, archived, updatedAt])
+  @@index([projectId])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String
+  content        String
+  model          String?
+  provider       String?
+  status         String       @default("complete")
+  error          String?
+  tokenUsageJson String?
+  metadataJson   String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([conversationId, createdAt])
+}
+
+model Memory {
+  id                   String       @id @default(cuid())
+  userId               String
+  user                 UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category             String
+  content              String
+  contentHash          String
+  source               String       @default("manual")
+  sourceConversationId String?
+  importance           Int          @default(3)
+  embeddingJson        String?
+  active               Boolean      @default(true)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  @@unique([userId, contentHash])
+  @@index([userId, category, active])
+}
+
+model Project {
+  id          String       @id @default(cuid())
+  userId      String
+  user        UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  description String       @default("")
+  status      String       @default("active")
+  color       String       @default("#3B82F6")
+  tagsJson    String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  conversations Conversation[]
+  tasks         Task[]
+  notes         Note[]
+  documents     UploadedDocument[]
+
+  @@index([userId, status])
+}
+
+model Task {
+  id          String       @id @default(cuid())
+  userId      String
+  user        UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId   String?
+  project     Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  title       String
+  description String       @default("")
+  status      String       @default("pending")
+  priority    String       @default("medium")
+  dueDate     DateTime?
+  completedAt DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([userId, status, dueDate])
+  @@index([projectId])
+}
+
+model Reminder {
+  id         String       @id @default(cuid())
+  userId     String
+  user       UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title      String
+  notes      String       @default("")
+  remindAt   DateTime
+  recurrence String?
+  status     String       @default("scheduled")
+  notifiedAt DateTime?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  @@index([userId, status, remindAt])
+}
+
+model Note {
+  id        String       @id @default(cuid())
+  userId    String
+  user      UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId String?
+  project   Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  title     String
+  content   String       @default("")
+  category  String       @default("general")
+  pinned    Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@index([userId, category, updatedAt])
+  @@index([projectId])
+}
+
+model UploadedDocument {
+  id            String       @id @default(cuid())
+  userId        String
+  user          UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId     String?
+  project       Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  originalName  String
+  storageName   String       @unique
+  mimeType      String
+  sizeBytes     Int
+  extractedText String?
+  summary       String?
+  status        String       @default("uploaded")
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([userId, status])
+  @@index([projectId])
+}
+
+model ToolExecution {
+  id                   String        @id @default(cuid())
+  userId               String
+  user                 UserSettings  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversationId       String?
+  conversation         Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  toolName             String
+  category             String
+  status               String        @default("pending")
+  requiresConfirmation Boolean       @default(true)
+  approved             Boolean       @default(false)
+  inputJson            String?
+  outputJson           String?
+  error                String?
+  executedAt           DateTime      @default(now())
+
+  @@index([userId, executedAt])
+  @@index([conversationId])
+}
+
+model OutreachSettings {
+  id                       String       @id @default(cuid())
+  userId                   String       @unique
+  user                     UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  senderName               String       @default("")
+  businessName             String       @default("")
+  portfolioUrl             String       @default("")
+  senderEmail              String       @default("")
+  replyToEmail             String       @default("")
+  defaultOffer             String       @default("Custom responsive website design to help turn local Google searches into booked customers.")
+  signature                String       @default("")
+  unsubscribeText          String       @default("Reply STOP or unsubscribe if you prefer not to receive future emails.")
+
+  encryptedGooglePlacesKey String?
+  googleKeyIv              String?
+  googleKeyTag             String?
+  googleKeyLastFour        String?
+
+  emailProvider            String       @default("none")
+  encryptedResendKey       String?
+  resendKeyIv              String?
+  resendKeyTag             String?
+  resendKeyLastFour        String?
+
+  smtpHost                 String       @default("")
+  smtpPort                 Int          @default(587)
+  smtpSecure               Boolean      @default(false)
+  smtpUser                 String       @default("")
+  encryptedSmtpPass        String?
+  smtpPassIv               String?
+  smtpPassTag              String?
+  smtpPassLastFour         String?
+
+  whatsappPhoneNumberId    String       @default("")
+  whatsappTemplateName     String       @default("")
+  whatsappTemplateLang     String       @default("en_US")
+  encryptedWhatsappToken   String?
+  whatsappTokenIv          String?
+  whatsappTokenTag         String?
+  whatsappTokenLastFour    String?
+
+  dailyEmailCap            Int          @default(25)
+  dailyWhatsappCap         Int          @default(20)
+  minDelaySeconds          Int          @default(15)
+  outreachEnabled          Boolean      @default(false)
+  createdAt                DateTime     @default(now())
+  updatedAt                DateTime     @updatedAt
+}
+
+model Lead {
+  id              String            @id @default(cuid())
+  userId          String
+  user            UserSettings      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  source          String            @default("manual")
+  googlePlaceId   String?
+  businessName    String
+  category        String            @default("")
+  address         String            @default("")
+  city            String            @default("")
+  phone           String            @default("")
+  email           String            @default("")
+  websiteUrl      String            @default("")
+  hasWebsite      Boolean           @default(false)
+  rating          Float?
+  reviewCount     Int?
+  googleMapsUrl   String            @default("")
+  status          String            @default("new")
+  priorityScore   Int               @default(50)
+  notes           String            @default("")
+  optedOut        Boolean           @default(false)
+  optedOutAt      DateTime?
+  lastContactedAt DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  messages        OutreachMessage[]
+
+  @@unique([userId, googlePlaceId])
+  @@index([userId, status, priorityScore])
+  @@index([userId, hasWebsite])
+}
+
+model OutreachMessage {
+  id                String       @id @default(cuid())
+  userId            String
+  user              UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  leadId            String
+  lead              Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  channel           String
+  subject           String       @default("")
+  body              String
+  status            String       @default("draft")
+  sequenceStep      Int          @default(1)
+  approvedAt        DateTime?
+  sentAt            DateTime?
+  providerMessageId String?
+  error             String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  @@index([userId, status, channel])
+  @@index([leadId, createdAt])
+}
+
+model LeadSearchLog {
+  id             String       @id @default(cuid())
+  userId         String
+  user           UserSettings @relation(fields: [userId], references: [id], onDelete: Cascade)
+  query          String
+  location       String
+  onlyNoWebsite  Boolean      @default(false)
+  resultsCount   Int          @default(0)
+  newLeadsAdded  Int          @default(0)
+  createdAt      DateTime     @default(now())
+
+  @@index([userId, createdAt])
+}

@@ -1,0 +1,24 @@
+{
+  "name": "LOK INDUSTRIES — Client & Outreach Hub",
+  "short_name": "LOK",
+  "description": "Private personal AI assistant for finding local website clients and sending approved Email and WhatsApp outreach.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#030302",
+  "theme_color": "#030302",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/emblem-gold.png",
+      "sizes": "730x730",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
