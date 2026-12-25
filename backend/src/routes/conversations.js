@@ -17,7 +17,7 @@ router.get('/conversations', async (req, res, next) => {
     const where = {
       userId: req.user.id,
       archived: false,
-      ...(search ? { title: { contains: search } } : {}),
+      ...(search ? { title: { contains: search, mode: 'insensitive' } } : {}),
     };
 
     const conversations = await prisma.conversation.findMany({

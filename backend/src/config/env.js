@@ -15,9 +15,9 @@ export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
   frontendOrigin: process.env.FRONTEND_ORIGIN || 'http://localhost:5173',
-  databaseUrl: process.env.DATABASE_URL || 'file:./dev.db',
+  databaseUrl: process.env.DATABASE_URL || '',
   encryptionKey: process.env.ENCRYPTION_KEY || '',
-  cookieSecure: process.env.COOKIE_SECURE === 'true',
+  cookieSecure: process.env.COOKIE_SECURE === 'true' || process.env.VERCEL === '1',
   sessionTtlDays: toInt(process.env.SESSION_TTL_DAYS, 7),
   sessionCookieName: 'jarvis_session',
   ai: {
@@ -31,6 +31,6 @@ export const env = {
   automationServiceUrl: process.env.AUTOMATION_SERVICE_URL || 'http://127.0.0.1:8765',
 };
 
-if (!env.encryptionKey && env.isProd) {
+if (!env.encryptionKey && env.isProd && !process.env.VERCEL) {
   throw new Error('ENCRYPTION_KEY must be set in production.');
 }

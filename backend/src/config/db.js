@@ -1,8 +1,16 @@
 import { PrismaClient } from '@prisma/client';
 
-export const prisma = new PrismaClient({
-  log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
-});
+const globalForPrisma = globalThis;
+
+export const prisma =
+  globalForPrisma.__lokPrisma ||
+  new PrismaClient({
+    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
+  });
+
+if (!globalForPrisma.__lokPrisma) {
+  globalForPrisma.__lokPrisma = prisma;
+}
 
 export async function checkDatabaseHealth() {
   try {

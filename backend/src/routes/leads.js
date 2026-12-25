@@ -374,11 +374,11 @@ router.get('/leads', async (req, res, next) => {
       ...(search
         ? {
             OR: [
-              { businessName: { contains: search } },
-              { category: { contains: search } },
-              { city: { contains: search } },
-              { email: { contains: search } },
-              { phone: { contains: search } },
+              { businessName: { contains: search, mode: 'insensitive' } },
+              { category: { contains: search, mode: 'insensitive' } },
+              { city: { contains: search, mode: 'insensitive' } },
+              { email: { contains: search, mode: 'insensitive' } },
+              { phone: { contains: search, mode: 'insensitive' } },
             ],
           }
         : {}),

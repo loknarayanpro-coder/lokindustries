@@ -20,4 +20,4 @@ ENV PORT=4000
 ENV HOST=0.0.0.0
 EXPOSE 4000
 
-CMD ["sh", "-c", "npx prisma migrate deploy && node src/server.js"]
+CMD ["sh", "-c", "npx prisma db push --skip-generate && node src/server.js"]

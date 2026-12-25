@@ -1,14 +1,15 @@
 {
-  "name": "jarvis-personal-assistant",
+  "name": "lok-industries-hub",
   "version": "0.1.0",
   "private": true,
-  "description": "JARVIS - Private local-first personal AI assistant",
+  "type": "module",
+  "description": "LOK INDUSTRIES - Personal AI Client Lead & Outreach Hub",
   "scripts": {
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
-    "build": "npm --prefix frontend run build",
+    "build": "npm --prefix backend run prisma:generate && npm --prefix frontend run build",
     "test:backend": "npm --prefix backend test",
-    "prisma:migrate": "npm --prefix backend run prisma:migrate",
+    "prisma:push": "npm --prefix backend exec prisma db push",
     "prisma:generate": "npm --prefix backend run prisma:generate"
   }
 }

@@ -11,7 +11,7 @@ services:
       - key: COOKIE_SECURE
         value: "true"
       - key: DATABASE_URL
-        value: "file:/app/backend/prisma/prod.db"
+        sync: false
       - key: ENCRYPTION_KEY
         generateValue: true
       - key: JWT_SECRET

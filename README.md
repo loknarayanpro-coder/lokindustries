@@ -1,41 +1,45 @@
-# JARVIS — Private Personal AI Assistant
+# LOK INDUSTRIES — Client Lead & Outreach Hub
 
-Local-first, single-user AI assistant built with React, Vite, Tailwind CSS, Express.js, Prisma, and SQLite.
+Private single-user AI lead discovery, outreach automation, and assistant hub built with React, Vite, Tailwind CSS, Express.js, Prisma, and **Supabase PostgreSQL**.
 
-## Quick Start
+## Deploy to Vercel + Supabase (Recommended Free Tier)
 
-### 1. Backend
+### 1. Create Supabase Database
+1. Go to [supabase.com](https://supabase.com) and create a free project.
+2. Open **SQL Editor → New query**, paste the contents of [backend/supabase/schema.sql](backend/supabase/schema.sql), and click **Run** (creates all 16 tables, indexes, foreign keys, and enables RLS lockdown).
+3. Click **Connect** (top bar) and copy your **PostgreSQL URI**:
+   - **Transaction Pooler** (recommended for Vercel serverless): `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=1`
+   - **Session Pooler** (IPv4-compatible for local + Render): `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`
+
+### 2. Deploy on Vercel
+1. Import this GitHub repository as a standard root project on Vercel (`vercel.json` builds `frontend/dist` and deploys `api/index.js` automatically).
+2. In **Settings → Environments → Production**, add:
+   - `DATABASE_URL` = your Supabase PostgreSQL URI from step 1
+   - `ENCRYPTION_KEY` = any random string (32+ chars; keep it secret and never change it after saving API keys)
+   - `NODE_ENV` = `production`
+3. Redeploy. Open your live URL, create your owner account, and add your Gemini API key in **Settings**.
+
+> **Important:** The Vercel app uses `api/index.js` + `vercel.json`. Do **not** import the `render.yaml` Container preset on Vercel.
+
+## Local Development
+
 ```powershell
-cd backend
-npm install
-# Copy .env.example to .env if needed (already generated locally with random secrets)
-npx prisma migrate dev
-npm run dev
+# 1. Copy backend/.env.example -> backend/.env and set DATABASE_URL (Supabase) + ENCRYPTION_KEY
+npm --prefix backend install
+npm --prefix backend run prisma:generate
+npm --prefix backend run prisma:push
+npm --prefix backend run dev
+
+# 2. In a second terminal
+npm --prefix frontend install
+npm --prefix frontend run dev
 ```
-Runs at `http://localhost:4000` (WebSocket at `ws://localhost:4000/ws`).
 
-### 2. Frontend
+Runs API on `http://localhost:4000` and frontend on `http://localhost:5173`.
+
+## Build & Status
 ```powershell
-cd frontend
-npm install
-npm run dev
-```
-Runs at `http://localhost:5173` (automatically proxies `/api` and `/ws` to port `4000`).
-
-### 3. First-Time Setup
-1. Open `http://localhost:5173`.
-2. Create your private owner account (name, assistant name, email, password).
-3. Go to **Settings → AI Provider**:
-   - Choose a preset (**OpenAI**, **OpenRouter**, **Groq**, **Gemini**, **Ollama**, **LM Studio**, or **Custom**).
-   - Enter your API key (encrypted at rest with AES-256-GCM) or point to a local Ollama/LM Studio instance.
-   - Click **Test Connection**, then **Save Settings**.
-4. Open **AI Chat** and start conversing with real streaming responses.
-
-## Run Tests & Build
-```powershell
-npm run test:backend
 npm run build
 ```
 
-## Documentation
-See [PROJECT_STATUS.md](PROJECT_STATUS.md) for current phase progress, completed features, and roadmap.
+See [PROJECT_STATUS.md](PROJECT_STATUS.md) for architecture details and roadmap.
