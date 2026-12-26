@@ -50,6 +50,19 @@ export function AuthProvider({ children }) {
     return data;
   }, []);
 
+  const register = useCallback(async (payload) => {
+    const data = await apiFetch('/auth/register', { method: 'POST', body: payload });
+    setState({
+      loading: false,
+      initialized: true,
+      authenticated: true,
+      user: data.user,
+      provider: data.provider,
+      error: null,
+    });
+    return data;
+  }, []);
+
   const login = useCallback(async (payload) => {
     const data = await apiFetch('/auth/login', { method: 'POST', body: payload });
     setState({
@@ -84,7 +97,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ ...state, refreshAuth, setup, login, logout, syncSessionData }}>
+    <AuthContext.Provider value={{ ...state, refreshAuth, setup, register, login, logout, syncSessionData }}>
       {children}
     </AuthContext.Provider>
   );

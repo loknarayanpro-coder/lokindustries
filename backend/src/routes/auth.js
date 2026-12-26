@@ -26,6 +26,14 @@ const authLimiter = rateLimit({
   message: { error: 'Too many authentication attempts. Please wait and try again.' },
 });
 
+const registerLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many sign-up attempts from this IP. Please try again later.' },
+});
+
 async function createSession(req, res, userId) {
   const rawToken = generateSessionToken();
   const tokenHash = hashToken(rawToken);
@@ -110,6 +118,47 @@ router.post('/setup', authLimiter, async (req, res, next) => {
       ...serializeSettingsResponse(user, config),
     });
   } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/register', registerLimiter, async (req, res, next) => {
+  try {
+    const data = parseBody(setupSchema, req, res);
+    if (!data) return;
+
+    const normalizedEmail = data.ownerEmail.toLowerCase();
+    const existing = await prisma.userSettings.findUnique({
+      where: { ownerEmail: normalizedEmail },
+      select: { id: true },
+    });
+    if (existing) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
+
+    const { hash, salt } = hashPassword(data.password);
+    const user = await prisma.userSettings.create({
+      data: {
+        ownerName: data.ownerName,
+        ownerEmail: normalizedEmail,
+        passwordHash: hash,
+        passwordSalt: salt,
+        assistantName: data.assistantName || 'LOK',
+      },
+    });
+
+    const config = await ensureActiveConfig(user.id);
+    await createSession(req, res, user.id);
+
+    res.status(201).json({
+      authenticated: true,
+      initialized: true,
+      ...serializeSettingsResponse(user, config),
+    });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
     next(err);
   }
 });

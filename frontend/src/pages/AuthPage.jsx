@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { motion } from 'framer-motion';
 import { ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { VoiceOrb } from '../components/ui/VoiceOrb';
@@ -59,8 +60,10 @@ export function GoldTriangleHero({ className = '' }) {
 }
 
 export function AuthPage() {
-  const { initialized, setup, login } = useAuth();
-  const isSetup = !initialized;
+  const { initialized, setup, register, login } = useAuth();
+  const isFirstRun = !initialized;
+  const [mode, setMode] = useState(isFirstRun ? 'signup' : 'login');
+  const isCreateMode = isFirstRun || mode === 'signup';
 
   const [form, setForm] = useState({
     ownerName: '',
@@ -76,13 +79,19 @@ export function AuthPage() {
     setError('');
     setSubmitting(true);
     try {
-      if (isSetup) await setup(form);
+      if (isFirstRun) await setup(form);
+      else if (mode === 'signup') await register(form);
       else await login({ ownerEmail: form.ownerEmail, password: form.password });
     } catch (err) {
       setError(err.message || 'Authentication failed');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
   };
 
   return (
@@ -119,7 +128,7 @@ export function AuthPage() {
           </span>
         </div>
         <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-[#787364]">
-          PRIVATE NODE · LOCAL
+          ISOLATED WORKSPACES · MULTI-ACCOUNT
         </span>
       </header>
 
@@ -148,15 +157,45 @@ export function AuthPage() {
             {/* Solid gold header bar matching reference card */}
             <div className="flex items-center justify-between bg-[#f5c518] px-5 py-2.5 text-[#050504]">
               <span className="font-display text-base font-bold uppercase tracking-[0.1em]">
-                {isSetup ? 'Initialize Vault' : 'Owner Access'}
+                {isFirstRun ? 'Initialize Vault' : mode === 'signup' ? 'Create Account' : 'Vault Access'}
               </span>
               <span className="font-mono text-[10px] font-medium uppercase">
-                {isSetup ? 'FIRST RUN' : 'SECURE'}
+                {isFirstRun ? 'FIRST RUN' : mode === 'signup' ? 'NEW SPACE' : 'SECURE'}
               </span>
             </div>
 
+            {!isFirstRun && (
+              <div className="grid grid-cols-2 border-b border-[#f5c518]/15 bg-[#080705] p-1">
+                {[
+                  { id: 'login', label: 'Sign In' },
+                  { id: 'signup', label: 'Sign Up' },
+                ].map((tab) => {
+                  const active = mode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => switchMode(tab.id)}
+                      className={`relative h-9 font-hud text-xs font-semibold uppercase tracking-[0.14em] transition-colors ${
+                        active ? 'text-[#050504]' : 'text-[#a8a391] hover:text-[#f5c518]'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="authModeIndicator"
+                          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                          className="absolute inset-0 bg-[#f5c518]"
+                        />
+                      )}
+                      <span className="relative z-10">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <form onSubmit={handleSubmit} className="space-y-4 p-6">
-              {isSetup && (
+              {isCreateMode && (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
                     <label
@@ -223,11 +262,11 @@ export function AuthPage() {
                   id="password"
                   type="password"
                   required
-                  minLength={isSetup ? 8 : 1}
-                  autoComplete={isSetup ? 'new-password' : 'current-password'}
+                  minLength={isCreateMode ? 8 : 1}
+                  autoComplete={isCreateMode ? 'new-password' : 'current-password'}
                   value={form.password}
                   onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-                  placeholder={isSetup ? 'Min 8 characters' : '••••••••'}
+                  placeholder={isCreateMode ? 'Min 8 characters' : '••••••••'}
                   className="h-10 w-full border border-[#f5c518]/25 bg-[#050504] px-3 text-sm text-[#f5f3ed] placeholder:text-[#787364] focus:border-[#f5c518]"
                 />
               </div>
@@ -245,10 +284,14 @@ export function AuthPage() {
               >
                 <span>
                   {submitting
-                    ? 'Authenticating…'
-                    : isSetup
+                    ? isCreateMode
+                      ? 'Creating Workspace…'
+                      : 'Authenticating…'
+                    : isFirstRun
                       ? 'Initialize System'
-                      : 'Enter Command Hub'}
+                      : mode === 'signup'
+                        ? 'Create Account'
+                        : 'Enter Command Hub'}
                 </span>
                 <ArrowRight className="h-4 w-4" strokeWidth={2.2} />
               </button>
@@ -257,7 +300,7 @@ export function AuthPage() {
             <div className="flex items-center justify-between border-t border-[#f5c518]/15 bg-[#080705] px-6 py-3 font-mono text-[10px] uppercase tracking-wider text-[#787364]">
               <span>AES-256-GCM KEY VAULT</span>
               <Link to="/" className="text-[#f5c518]/80">
-                LOCAL FIRST
+                PRIVATE DATA
               </Link>
             </div>
           </div>
