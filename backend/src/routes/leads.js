@@ -15,7 +15,25 @@ import {
   computeLeadScore,
   normalizeIndianPhone,
   normalizeWebsiteUrl,
+  parseIndianPhone,
 } from '../services/outreach/leadScorer.js';
+
+function serializeLead(lead) {
+  const parsedPhone = parseIndianPhone(lead.phone);
+  const mapsUrl =
+    lead.googleMapsUrl ||
+    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+      [lead.businessName, lead.address || lead.city].filter(Boolean).join(' '),
+    )}`;
+  return {
+    ...lead,
+    phone: parsedPhone.formatted || lead.phone || '',
+    telUrl: parsedPhone.telUrl,
+    phoneType: parsedPhone.phoneType,
+    whatsappUrl: buildWhatsappLink(lead.phone),
+    googleMapsUrl: mapsUrl,
+  };
+}
 import { parseLeadsCsv } from '../services/outreach/csvParser.js';
 import { searchGooglePlaces } from '../services/outreach/googlePlacesService.js';
 import { searchFreeOpenStreetMap } from '../services/outreach/osmPlacesService.js';
@@ -306,27 +324,19 @@ router.get('/leads/stats', async (req, res, next) => {
     const settings = await ensureOutreachSettings(userId);
     const today = await getTodaySentCounts(userId);
 
-    const [
-      totalLeads,
-      noWebsiteLeads,
-      newLeads,
-      contactedLeads,
-      repliedLeads,
-      wonLeads,
-      draftCount,
-      approvedCount,
-      failedCount,
-      recentSearches,
-    ] = await Promise.all([
-      prisma.lead.count({ where: { userId } }),
-      prisma.lead.count({ where: { userId, hasWebsite: false, optedOut: false } }),
-      prisma.lead.count({ where: { userId, status: 'new' } }),
-      prisma.lead.count({ where: { userId, status: 'contacted' } }),
-      prisma.lead.count({ where: { userId, status: 'replied' } }),
-      prisma.lead.count({ where: { userId, status: 'won' } }),
-      prisma.outreachMessage.count({ where: { userId, status: 'draft' } }),
-      prisma.outreachMessage.count({ where: { userId, status: 'approved' } }),
-      prisma.outreachMessage.count({ where: { userId, status: 'failed' } }),
+    const [statsRows, recentSearches] = await Promise.all([
+      prisma.$queryRaw`
+        SELECT
+          (SELECT COUNT(*)::int FROM "Lead" WHERE "userId" = ${userId}) AS "total",
+          (SELECT COUNT(*)::int FROM "Lead" WHERE "userId" = ${userId} AND "hasWebsite" = false AND "optedOut" = false) AS "noWebsite",
+          (SELECT COUNT(*)::int FROM "Lead" WHERE "userId" = ${userId} AND "status" = 'new') AS "newLeads",
+          (SELECT COUNT(*)::int FROM "Lead" WHERE "userId" = ${userId} AND "status" = 'contacted') AS "contacted",
+          (SELECT COUNT(*)::int FROM "Lead" WHERE "userId" = ${userId} AND "status" = 'replied') AS "replied",
+          (SELECT COUNT(*)::int FROM "Lead" WHERE "userId" = ${userId} AND "status" = 'won') AS "won",
+          (SELECT COUNT(*)::int FROM "OutreachMessage" WHERE "userId" = ${userId} AND "status" = 'draft') AS "drafts",
+          (SELECT COUNT(*)::int FROM "OutreachMessage" WHERE "userId" = ${userId} AND "status" = 'approved') AS "approved",
+          (SELECT COUNT(*)::int FROM "OutreachMessage" WHERE "userId" = ${userId} AND "status" = 'failed') AS "failed"
+      `,
       prisma.leadSearchLog.findMany({
         where: { userId },
         orderBy: { createdAt: 'desc' },
@@ -334,19 +344,20 @@ router.get('/leads/stats', async (req, res, next) => {
       }),
     ]);
 
+    const s = statsRows[0] || {};
     res.json({
       leads: {
-        total: totalLeads,
-        noWebsite: noWebsiteLeads,
-        new: newLeads,
-        contacted: contactedLeads,
-        replied: repliedLeads,
-        won: wonLeads,
+        total: Number(s.total || 0),
+        noWebsite: Number(s.noWebsite || 0),
+        new: Number(s.newLeads || 0),
+        contacted: Number(s.contacted || 0),
+        replied: Number(s.replied || 0),
+        won: Number(s.won || 0),
       },
       queue: {
-        drafts: draftCount,
-        approved: approvedCount,
-        failed: failedCount,
+        drafts: Number(s.drafts || 0),
+        approved: Number(s.approved || 0),
+        failed: Number(s.failed || 0),
       },
       today: {
         ...today,
@@ -394,9 +405,8 @@ router.get('/leads', async (req, res, next) => {
 
     res.json({
       leads: leads.map((l) => ({
-        ...l,
+        ...serializeLead(l),
         messageCount: l._count.messages,
-        whatsappUrl: buildWhatsappLink(l.phone),
       })),
     });
   } catch (err) {
@@ -440,7 +450,7 @@ router.post('/leads', async (req, res, next) => {
       },
     });
 
-    res.status(201).json({ lead: { ...lead, whatsappUrl: buildWhatsappLink(lead.phone) } });
+    res.status(201).json({ lead: serializeLead(lead) });
   } catch (err) {
     next(err);
   }
@@ -581,7 +591,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
       resultsCount: results.length,
       added,
       duplicates,
-      leads: savedLeads,
+      leads: savedLeads.map(serializeLead),
     });
   } catch (err) {
     if (err.status) {
@@ -660,7 +670,7 @@ router.post('/leads/discover', async (req, res, next) => {
       resultsCount: results.length,
       added,
       duplicates,
-      leads: savedLeads,
+      leads: savedLeads.map(serializeLead),
     });
   } catch (err) {
     if (err.status) {
@@ -724,7 +734,7 @@ router.patch('/leads/:id', async (req, res, next) => {
       });
     }
 
-    res.json({ lead: { ...updated, whatsappUrl: buildWhatsappLink(updated.phone) } });
+    res.json({ lead: serializeLead(updated) });
   } catch (err) {
     next(err);
   }
@@ -842,10 +852,19 @@ router.get('/outreach/queue', async (req, res, next) => {
     const today = await getTodaySentCounts(req.user.id);
 
     res.json({
-      messages: messages.map((m) => ({
-        ...m,
-        whatsappUrl: m.channel === 'whatsapp' ? buildWhatsappLink(m.lead.phone, m.body) : null,
-      })),
+      messages: messages.map((m) => {
+        const parsedPhone = parseIndianPhone(m.lead.phone);
+        return {
+          ...m,
+          lead: {
+            ...m.lead,
+            phone: parsedPhone.formatted || m.lead.phone || '',
+            telUrl: parsedPhone.telUrl,
+            phoneType: parsedPhone.phoneType,
+          },
+          whatsappUrl: m.channel === 'whatsapp' ? buildWhatsappLink(m.lead.phone, m.body) : null,
+        };
+      }),
       today: {
         ...today,
         dailyEmailCap: settings.dailyEmailCap,
@@ -1161,14 +1180,18 @@ router.get('/outreach/export', async (req, res, next) => {
       orderBy: [{ priorityScore: 'desc' }, { updatedAt: 'desc' }],
     });
 
-    const escape = (val) => {
-      const s = String(val ?? '');
+    const escape = (val, isPhone = false) => {
+      let s = String(val ?? '');
+      // Mitigate CSV formula injection in spreadsheet apps without breaking +91 phone numbers
+      if (!isPhone && /^[=@\t\r]/.test(s)) s = `'${s}`;
+      else if (/^[-+]/.test(s) && !isPhone && !/^\+\d[\d\s-]*$/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
 
     const header = [
       'businessName',
       'category',
+      'address',
       'city',
       'phone',
       'email',
@@ -1176,34 +1199,38 @@ router.get('/outreach/export', async (req, res, next) => {
       'hasWebsite',
       'rating',
       'reviewCount',
+      'googleMapsUrl',
       'priorityScore',
       'status',
       'optedOut',
       'notes',
     ].join(',');
 
-    const lines = leads.map((l) =>
-      [
-        l.businessName,
-        l.category,
-        l.city,
-        l.phone,
-        l.email,
-        l.websiteUrl,
-        l.hasWebsite,
-        l.rating ?? '',
-        l.reviewCount ?? '',
-        l.priorityScore,
-        l.status,
-        l.optedOut,
-        l.notes,
+    const lines = leads.map((l) => {
+      const normalized = serializeLead(l);
+      return [
+        [normalized.businessName, false],
+        [normalized.category, false],
+        [normalized.address, false],
+        [normalized.city, false],
+        [normalized.phone, true],
+        [normalized.email, false],
+        [normalized.websiteUrl, false],
+        [normalized.hasWebsite, false],
+        [normalized.rating ?? '', false],
+        [normalized.reviewCount ?? '', false],
+        [normalized.googleMapsUrl, false],
+        [normalized.priorityScore, false],
+        [normalized.status, false],
+        [normalized.optedOut, false],
+        [normalized.notes, false],
       ]
-        .map(escape)
-        .join(','),
-    );
+        .map(([v, isPhone]) => escape(v, isPhone))
+        .join(',');
+    });
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="jarvis-leads.csv"');
+    res.setHeader('Content-Disposition', 'attachment; filename="lok-industries-leads.csv"');
     res.send([header, ...lines].join('\n'));
   } catch (err) {
     next(err);

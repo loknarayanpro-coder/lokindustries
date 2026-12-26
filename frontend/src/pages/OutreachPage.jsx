@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Check, Copy, Mail, MessageCircle, Send, Trash2, X } from 'lucide-react';
+import { Check, Copy, Mail, MessageCircle, Phone, Send, Trash2, X } from 'lucide-react';
 import { apiFetch, formatRelativeTime } from '../lib/api';
 
 const MSG_DOT = {
@@ -587,6 +587,17 @@ export function OutreachPage() {
                           >
                             Edit
                           </button>
+                        )}
+
+                        {msg.lead.telUrl && (
+                          <a
+                            href={msg.lead.telUrl}
+                            title={`Call ${msg.lead.phone}`}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#f5c518]/28 bg-[#f5c518]/10 px-2.5 text-xs font-medium text-[#f5c518] hover:bg-[#f5c518]/20"
+                          >
+                            <Phone className="h-3.5 w-3.5" strokeWidth={1.6} />
+                            Call
+                          </a>
                         )}
 
                         {msg.whatsappUrl && msg.status !== 'sent' ? (

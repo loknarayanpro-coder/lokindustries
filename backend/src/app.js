@@ -28,6 +28,9 @@ export function createApp() {
     helmet({
       crossOriginResourcePolicy: { policy: 'cross-origin' },
       contentSecurityPolicy: false,
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+      frameguard: { action: 'sameorigin' },
+      noSniff: true,
     }),
   );
 
@@ -43,10 +46,13 @@ export function createApp() {
     allowedOrigins.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
   }
 
+  const lanOriginRe = /^https?:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.0\.0\.1|localhost)(:\d+)?$/;
+  const tunnelOriginRe = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
+
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes(origin) || origin.includes('192.168.') || origin.endsWith('.trycloudflare.com')) {
+        if (!origin || allowedOrigins.includes(origin) || lanOriginRe.test(origin) || tunnelOriginRe.test(origin)) {
           return callback(null, true);
         }
         return callback(new Error('Origin not allowed by CORS'));
@@ -73,7 +79,7 @@ export function createApp() {
     const db = await checkDatabaseHealth();
     res.status(db.ok ? 200 : 503).json({
       status: db.ok ? 'ok' : 'degraded',
-      service: 'jarvis-backend',
+      service: 'lok-industries-backend',
       phase: 1,
       database: db.ok ? 'connected' : 'error',
       timestamp: new Date().toISOString(),

@@ -20,10 +20,16 @@ export async function getTodaySentCounts(userId) {
   return { emailSentToday, whatsappSentToday };
 }
 
+function stripHeaderInjection(value) {
+  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
 async function sendViaResend({ runtime, to, subject, body }) {
-  const from = runtime.senderName
-    ? `${runtime.senderName} <${runtime.senderEmail}>`
-    : runtime.senderEmail;
+  const safeName = stripHeaderInjection(runtime.senderName);
+  const safeEmail = stripHeaderInjection(runtime.senderEmail);
+  const safeReply = stripHeaderInjection(runtime.replyToEmail);
+  const safeSubject = stripHeaderInjection(subject);
+  const from = safeName ? `${safeName} <${safeEmail}>` : safeEmail;
 
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -33,10 +39,10 @@ async function sendViaResend({ runtime, to, subject, body }) {
     },
     body: JSON.stringify({
       from,
-      to: [to],
-      subject,
+      to: [stripHeaderInjection(to)],
+      subject: safeSubject,
       text: body,
-      ...(runtime.replyToEmail ? { reply_to: runtime.replyToEmail } : {}),
+      ...(safeReply ? { reply_to: safeReply } : {}),
     }),
   });
 
@@ -58,16 +64,17 @@ async function sendViaSmtp({ runtime, to, subject, body }) {
     },
   });
 
-  const from = runtime.senderName
-    ? `"${runtime.senderName.replace(/"/g, '')}" <${runtime.senderEmail}>`
-    : runtime.senderEmail;
+  const safeName = stripHeaderInjection(runtime.senderName).replace(/"/g, '');
+  const safeEmail = stripHeaderInjection(runtime.senderEmail);
+  const safeReply = stripHeaderInjection(runtime.replyToEmail);
+  const from = safeName ? `"${safeName}" <${safeEmail}>` : safeEmail;
 
   const info = await transporter.sendMail({
     from,
-    to,
-    subject,
+    to: stripHeaderInjection(to),
+    subject: stripHeaderInjection(subject),
     text: body,
-    ...(runtime.replyToEmail ? { replyTo: runtime.replyToEmail } : {}),
+    ...(safeReply ? { replyTo: safeReply } : {}),
   });
 
   return info?.messageId || null;
@@ -79,7 +86,11 @@ async function sendViaWhatsappCloud({ runtime, phone, body }) {
     throw new Error('Lead phone number is missing or invalid for WhatsApp API.');
   }
 
-  const endpoint = `https://graph.facebook.com/v21.0/${runtime.whatsappPhoneNumberId}/messages`;
+  const phoneId = String(runtime.whatsappPhoneNumberId || '').trim();
+  if (!/^\d{5,25}$/.test(phoneId)) {
+    throw new Error('WhatsApp Phone Number ID is invalid (must contain only digits).');
+  }
+  const endpoint = `https://graph.facebook.com/v21.0/${phoneId}/messages`;
 
   const payload = runtime.whatsappTemplateName
     ? {

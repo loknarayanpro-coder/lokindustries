@@ -138,7 +138,7 @@ router.get('/export', async (req, res, next) => {
     };
 
     res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', 'attachment; filename="jarvis-export.json"');
+    res.setHeader('Content-Disposition', 'attachment; filename="lok-industries-export.json"');
     res.send(JSON.stringify(payload, null, 2));
   } catch (err) {
     next(err);

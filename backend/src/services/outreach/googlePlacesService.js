@@ -1,4 +1,4 @@
-import { computeLeadScore, normalizeWebsiteUrl } from './leadScorer.js';
+import { computeLeadScore, normalizeIndianPhone, normalizeWebsiteUrl } from './leadScorer.js';
 
 const PLACES_SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
 const FIELD_MASK = [
@@ -60,7 +60,7 @@ export async function searchGooglePlaces({ apiKey, query, location, maxResults =
   const mapped = places.map((p) => {
     const websiteUrl = normalizeWebsiteUrl(p.websiteUri || '');
     const hasWebsite = Boolean(websiteUrl);
-    const phone = p.internationalPhoneNumber || p.nationalPhoneNumber || '';
+    const phone = normalizeIndianPhone(p.internationalPhoneNumber || p.nationalPhoneNumber || '');
     const rating = typeof p.rating === 'number' ? p.rating : null;
     const reviewCount = typeof p.userRatingCount === 'number' ? p.userRatingCount : null;
 

@@ -8,22 +8,31 @@ const JUNK_EMAIL_DOMAIN =
 const JUNK_EMAIL_EXT = /\.(png|jpg|jpeg|gif|svg|webp|css|js|woff|woff2|ttf|ico)$/i;
 
 /**
- * Blocks SSRF attempts by allowing only public http(s) URLs.
+ * Blocks SSRF attempts by allowing only public http(s) URLs with no private IPs or credentials.
  */
 function isSafePublicUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
     if (!['http:', 'https:'].includes(u.protocol)) return false;
-    const h = u.hostname.toLowerCase();
+    if (u.username || u.password) return false;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
       h === 'localhost' ||
       h.endsWith('.local') ||
+      h.endsWith('.internal') ||
+      h === '0.0.0.0' ||
+      h === '::' ||
       h === '::1' ||
+      /^::ffff:(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.|0\.)/.test(h) ||
+      /^(fc|fd|fe8|fe9|fea|feb)/i.test(h) ||
       /^127\./.test(h) ||
+      /^0\./.test(h) ||
       /^10\./.test(h) ||
       /^192\.168\./.test(h) ||
       /^169\.254\./.test(h) ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(h) ||
+      /^\d+$/.test(h) ||
+      /^0x[0-9a-f]+$/i.test(h)
     ) {
       return false;
     }
@@ -99,22 +108,32 @@ function normalizePhone(raw) {
   return parsed.isValid ? parsed.formatted : null;
 }
 
-async function fetchHtml(url) {
-  if (!isSafePublicUrl(url)) return '';
-  try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    if (!res.ok) return '';
-    const ct = res.headers.get('content-type') || '';
-    if (!ct.includes('text/html')) return '';
-    const text = await res.text();
-    return text.slice(0, 250000);
-  } catch {
-    return '';
+async function fetchHtml(startUrl) {
+  let currentUrl = startUrl;
+  for (let hop = 0; hop < 3; hop += 1) {
+    if (!isSafePublicUrl(currentUrl)) return '';
+    try {
+      const res = await fetch(currentUrl, {
+        headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return '';
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+      if (!res.ok) return '';
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('text/html')) return '';
+      const text = await res.text();
+      return text.slice(0, 250000);
+    } catch {
+      return '';
+    }
   }
+  return '';
 }
 
 async function lookupOsmExtratags(businessName, city) {
@@ -195,8 +214,11 @@ export async function enrichLeadContacts(lead) {
       sources.push('openstreetmap');
     }
     if (!lead.phone && !foundPhone && osm.phone) {
-      foundPhone = osm.phone;
-      if (!sources.includes('openstreetmap')) sources.push('openstreetmap');
+      const normalized = normalizePhone(osm.phone.split(/[;,]/)[0]);
+      if (normalized) {
+        foundPhone = normalized;
+        if (!sources.includes('openstreetmap')) sources.push('openstreetmap');
+      }
     }
   }
 

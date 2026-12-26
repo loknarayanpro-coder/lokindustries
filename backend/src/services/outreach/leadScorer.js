@@ -29,61 +29,105 @@ export function normalizeWebsiteUrl(raw) {
 }
 
 // Major Indian STD landline prefixes (leading 0 dropped) so landlines like 080-2528-1309
-// are NOT misclassified as mobile numbers starting with 6-9.
+// or +91 80 2528 1309 are NOT misclassified as mobile numbers starting with 6-9.
 const INDIAN_STD_2DIGIT = /^(11|22|33|40|44|20|79|80)/;
 const INDIAN_STD_3DIGIT = /^(120|124|141|172|261|265|361|413|422|431|452|471|484|512|522|612|674|712|731|755|821|824|831|891)/;
+const INDIAN_STD_2DIGIT_SEP = /^\+?\s*91[\s.-]+(11|22|33|40|44|20|79|80)[\s.-]+/;
+const INDIAN_STD_3DIGIT_SEP = /^\+?\s*91[\s.-]+(120|124|141|172|261|265|361|413|422|431|452|471|484|512|522|612|674|712|731|755|821|824|831|891)[\s.-]+/;
+
+function emptyPhone() {
+  return {
+    formatted: '',
+    e164: '',
+    telUrl: null,
+    whatsappNumber: null,
+    phoneType: 'none',
+    isMobile: false,
+    isValid: false,
+  };
+}
 
 /**
- * Normalizes Indian mobile & landline numbers (plus preserves international numbers).
- * - Bare 10-digit mobile (starts 6-9) -> "+91 XXXXX XXXXX" (isMobile: true)
- * - Leading 0 or 0091 or 91 or +91   -> "+91 XXXXX XXXXX"
- * - Indian STD landline (e.g. 080/044/022) -> "+91 80 XXXX XXXX" (isMobile: false)
+ * Normalizes Indian mobile, STD landline, and toll-free numbers (plus preserves international numbers).
+ * - Multi-number tags like "num1; num2" automatically pick the first clean number.
+ * - Bare 10-digit mobile (starts 6-9) -> "+91 XXXXX XXXXX" (isMobile: true, WhatsApp-eligible)
+ * - Indian STD landline (080/044/+91 80 ...) -> "+91 80 XXXX XXXX" (isMobile: false, callable only)
+ * - Indian toll-free (1800 / 1860) -> "1800 XXX XXXX" (isMobile: false, callable only)
  */
 export function parseIndianPhone(raw) {
-  const str = String(raw || '').trim();
-  if (!str) return { formatted: '', e164: '', whatsappNumber: null, isMobile: false, isValid: false };
+  const str = String(raw || '').split(/[;|/]/)[0].trim();
+  if (!str) return emptyPhone();
 
   let digits = str.replace(/\D/g, '');
-  if (!digits) return { formatted: '', e164: '', whatsappNumber: null, isMobile: false, isValid: false };
+  if (!digits) return emptyPhone();
 
   // Strip international exit prefix 00
   if (digits.startsWith('00')) digits = digits.slice(2);
+
+  // Indian Toll-Free (1800 / 1860)
+  if ((digits.length === 10 || digits.length === 11) && /^(1800|1860)/.test(digits)) {
+    const formatted =
+      digits.length === 11
+        ? `${digits.slice(0, 4)} ${digits.slice(4, 7)} ${digits.slice(7)}`
+        : `${digits.slice(0, 4)} ${digits.slice(4, 6)} ${digits.slice(6)}`;
+    return {
+      formatted,
+      e164: digits,
+      telUrl: `tel:${digits}`,
+      whatsappNumber: null,
+      phoneType: 'tollfree',
+      isMobile: false,
+      isValid: true,
+    };
+  }
 
   // Check Indian STD landlines FIRST when prefixed with trunk 0 (11 digits)
   if (digits.length === 11 && digits.startsWith('0')) {
     const rest = digits.slice(1);
     if (INDIAN_STD_2DIGIT.test(rest)) {
+      const e164 = `+91${rest}`;
       return {
         formatted: `+91 ${rest.slice(0, 2)} ${rest.slice(2, 6)} ${rest.slice(6)}`,
-        e164: `+91${rest}`,
+        e164,
+        telUrl: `tel:${e164}`,
         whatsappNumber: null,
+        phoneType: 'landline',
         isMobile: false,
         isValid: true,
       };
     }
     if (INDIAN_STD_3DIGIT.test(rest)) {
+      const e164 = `+91${rest}`;
       return {
         formatted: `+91 ${rest.slice(0, 3)} ${rest.slice(3, 6)} ${rest.slice(6)}`,
-        e164: `+91${rest}`,
+        e164,
+        telUrl: `tel:${e164}`,
         whatsappNumber: null,
+        phoneType: 'landline',
         isMobile: false,
         isValid: true,
       };
     }
     // Otherwise check if 0 + 10-digit mobile
     if (/^[6-9]/.test(rest)) {
+      const e164 = `+91${rest}`;
       return {
         formatted: `+91 ${rest.slice(0, 5)} ${rest.slice(5)}`,
-        e164: `+91${rest}`,
+        e164,
+        telUrl: `tel:${e164}`,
         whatsappNumber: `91${rest}`,
+        phoneType: 'mobile',
         isMobile: true,
         isValid: true,
       };
     }
+    const e164 = `+91${rest}`;
     return {
       formatted: `+91 ${rest.slice(0, 2)} ${rest.slice(2, 6)} ${rest.slice(6)}`,
-      e164: `+91${rest}`,
+      e164,
+      telUrl: `tel:${e164}`,
       whatsappNumber: null,
+      phoneType: 'landline',
       isMobile: false,
       isValid: true,
     };
@@ -92,20 +136,36 @@ export function parseIndianPhone(raw) {
   // Check 91 + 10-digit formatted landline vs mobile
   if (digits.length === 12 && digits.startsWith('91')) {
     const rest = digits.slice(2);
-    // If raw string explicitly had "+91 80..." or "91 44..." with short area code separator, treat as landline
-    if (!/^[6-9]/.test(rest)) {
+    const e164 = `+91${rest}`;
+
+    if (INDIAN_STD_3DIGIT_SEP.test(str)) {
+      return {
+        formatted: `+91 ${rest.slice(0, 3)} ${rest.slice(3, 6)} ${rest.slice(6)}`,
+        e164,
+        telUrl: `tel:${e164}`,
+        whatsappNumber: null,
+        phoneType: 'landline',
+        isMobile: false,
+        isValid: true,
+      };
+    }
+    if (INDIAN_STD_2DIGIT_SEP.test(str) || !/^[6-9]/.test(rest)) {
       return {
         formatted: `+91 ${rest.slice(0, 2)} ${rest.slice(2, 6)} ${rest.slice(6)}`,
-        e164: `+91${rest}`,
+        e164,
+        telUrl: `tel:${e164}`,
         whatsappNumber: null,
+        phoneType: 'landline',
         isMobile: false,
         isValid: true,
       };
     }
     return {
       formatted: `+91 ${rest.slice(0, 5)} ${rest.slice(5)}`,
-      e164: `+91${rest}`,
+      e164,
+      telUrl: `tel:${e164}`,
       whatsappNumber: `91${rest}`,
+      phoneType: 'mobile',
       isMobile: true,
       isValid: true,
     };
@@ -120,10 +180,13 @@ export function parseIndianPhone(raw) {
   }
 
   if (mobile10) {
+    const e164 = `+91${mobile10}`;
     return {
       formatted: `+91 ${mobile10.slice(0, 5)} ${mobile10.slice(5)}`,
-      e164: `+91${mobile10}`,
+      e164,
+      telUrl: `tel:${e164}`,
       whatsappNumber: `91${mobile10}`,
+      phoneType: 'mobile',
       isMobile: true,
       isValid: true,
     };
@@ -131,20 +194,27 @@ export function parseIndianPhone(raw) {
 
   // Valid non-Indian international fallback
   if (digits.length >= 10 && digits.length <= 15) {
+    const e164 = `+${digits}`;
     return {
-      formatted: str.startsWith('+') ? `+${digits}` : str,
-      e164: `+${digits}`,
+      formatted: str.startsWith('+') ? e164 : str,
+      e164,
+      telUrl: `tel:${e164}`,
       whatsappNumber: digits,
+      phoneType: 'international',
       isMobile: true,
       isValid: true,
     };
   }
 
-  return { formatted: str, e164: '', whatsappNumber: null, isMobile: false, isValid: false };
+  return { ...emptyPhone(), formatted: str };
 }
 
 export function normalizeIndianPhone(raw) {
   return parseIndianPhone(raw).formatted;
+}
+
+export function buildTelLink(phone) {
+  return parseIndianPhone(phone).telUrl;
 }
 
 export function buildWhatsappLink(phone, text = '') {

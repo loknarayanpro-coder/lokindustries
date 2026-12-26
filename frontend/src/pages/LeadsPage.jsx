@@ -5,7 +5,9 @@ import {
   Download,
   ExternalLink,
   Mail,
+  MapPin,
   MessageCircle,
+  Phone,
   PhoneCall,
   Plus,
   Search,
@@ -14,6 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+
+const PHONE_TYPE_LABEL = {
+  mobile: 'Mobile · WA',
+  landline: 'Landline',
+  tollfree: 'Toll-Free',
+  international: 'Intl',
+};
 
 const STATUS_DOT = {
   new: '#7c786c',
@@ -42,6 +52,7 @@ const CSV_TEMPLATE =
 
 export function LeadsPage() {
   const navigate = useNavigate();
+  const { provider } = useAuth();
   const [leads, setLeads] = useState([]);
   const [stats, setStats] = useState(null);
   const [outreachSettings, setOutreachSettings] = useState(null);
@@ -85,8 +96,14 @@ export function LeadsPage() {
   const [generating, setGenerating] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [sequenceStep, setSequenceStep] = useState(1);
-  const [draftMode, setDraftMode] = useState('template'); // auto-switches to 'ai' if configured
+  const [draftMode, setDraftMode] = useState(provider?.configured ? 'ai' : 'template');
   const [editingContact, setEditingContact] = useState(null); // { id, field: 'email'|'phone', value }
+
+  useEffect(() => {
+    if (provider?.configured) {
+      setDraftMode((prev) => (prev === 'template' ? 'ai' : prev));
+    }
+  }, [provider?.configured]);
 
   const loadAll = useCallback(async () => {
     try {
@@ -103,12 +120,6 @@ export function LeadsPage() {
       setLeads(leadsRes.leads || []);
       setStats(statsRes);
       setOutreachSettings(settingsRes.settings);
-      // Also check AI status once to default draft mode smartly
-      apiFetch('/auth/status')
-        .then((st) => {
-          if (st?.provider?.configured) setDraftMode((prev) => (prev === 'template' ? 'ai' : prev));
-        })
-        .catch(() => {});
     } catch (err) {
       setFeedback({ type: 'error', text: err.message || 'Could not load leads' });
     } finally {
@@ -334,7 +345,7 @@ export function LeadsPage() {
             Client Leads
           </h1>
           <p className="mt-1.5 text-sm text-[#a6a295]">
-            Local businesses from Google Places and CSV imports, ranked by missing website
+            Local businesses from Free OpenStreetMap, Google Places, and CSV imports, ranked by missing website
           </p>
         </div>
 
@@ -803,7 +814,7 @@ export function LeadsPage() {
         <div className="rounded-xl border border-dashed border-[#f5c518]/22 bg-[#0c0b08] px-6 py-12 text-center">
           <p className="text-sm text-[#f5f3ed]">No leads yet</p>
           <p className="mt-1 text-xs text-[#7c786c]">
-            Run a Google Places search, add a business manually, or import a CSV above
+            Run a Free Search, Google Places lookup, add manually, or import a CSV above
           </p>
         </div>
       ) : (
@@ -877,20 +888,45 @@ export function LeadsPage() {
                   </div>
 
                   <div className="space-y-1 border-t border-[#f5c518]/12 pt-2 font-mono text-xs text-[#a6a295]">
+                    {lead.address && (
+                      <div className="flex items-start gap-1.5 font-sans text-[11px] text-[#7c786c]">
+                        <MapPin className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span className="line-clamp-2">{lead.address}</span>
+                      </div>
+                    )}
                     <div className="truncate">{lead.email || 'No email'}</div>
-                    <div>{lead.phone || 'No phone'}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={lead.phone ? 'text-[#f5f3ed]' : 'text-[#7c786c]'}>
+                        {lead.phone || 'No phone'}
+                      </span>
+                      {lead.phone && PHONE_TYPE_LABEL[lead.phoneType] && (
+                        <span className="rounded border border-[#f5c518]/25 bg-[#050504] px-1.5 py-0.5 font-mono text-[10px] text-[#f5c518]">
+                          {PHONE_TYPE_LABEL[lead.phoneType]}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={enriching}
-                      onClick={() => handleEnrich([lead.id])}
-                      className="flex h-10 items-center justify-center gap-1.5 border border-[#f5c518]/30 bg-[#050504] text-xs text-[#f5c518] disabled:opacity-50"
-                    >
-                      <PhoneCall className="h-3.5 w-3.5" />
-                      {enriching ? 'Scanning' : 'Find Contact'}
-                    </button>
+                    {lead.telUrl ? (
+                      <a
+                        href={lead.telUrl}
+                        className="flex h-10 items-center justify-center gap-1.5 border border-[#f5c518]/35 bg-[#f5c518]/10 text-xs font-medium text-[#f5c518]"
+                      >
+                        <Phone className="h-3.5 w-3.5" />
+                        Call
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={enriching}
+                        onClick={() => handleEnrich([lead.id])}
+                        className="flex h-10 items-center justify-center gap-1.5 border border-[#f5c518]/30 bg-[#050504] text-xs text-[#f5c518] disabled:opacity-50"
+                      >
+                        <PhoneCall className="h-3.5 w-3.5" />
+                        {enriching ? 'Scanning' : 'Find Contact'}
+                      </button>
+                    )}
                     {!lead.optedOut && (
                       <button
                         type="button"
@@ -906,12 +942,25 @@ export function LeadsPage() {
                         href={lead.whatsappUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="col-span-2 flex h-10 items-center justify-center gap-1.5 border border-[#52c48a]/40 bg-[#52c48a]/12 text-xs font-medium text-[#9ae0be]"
+                        className="flex h-10 items-center justify-center gap-1.5 border border-[#52c48a]/40 bg-[#52c48a]/12 text-xs font-medium text-[#9ae0be]"
                       >
                         <MessageCircle className="h-4 w-4" />
-                        Open WhatsApp
+                        WhatsApp
                       </a>
                     ) : null}
+                    {lead.googleMapsUrl && (
+                      <a
+                        href={lead.googleMapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`flex h-10 items-center justify-center gap-1.5 border border-[#f5c518]/20 bg-[#050504] text-xs text-[#a6a295] ${
+                          lead.whatsappUrl && !lead.optedOut ? '' : 'col-span-2'
+                        }`}
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        Open in Maps
+                      </a>
+                    )}
                   </div>
                 </div>
               );
@@ -961,6 +1010,11 @@ export function LeadsPage() {
                           .filter(Boolean)
                           .join(' · ')}
                       </div>
+                      {lead.address && (
+                        <div className="mt-0.5 max-w-[260px] truncate text-[11px] text-[#636369]" title={lead.address}>
+                          {lead.address}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 pr-4 align-middle text-xs">
                       {lead.hasWebsite ? (
@@ -1030,20 +1084,27 @@ export function LeadsPage() {
                           className="mt-1 h-7 w-full rounded border border-[#f5c518] bg-[#050504] px-2 text-xs text-[#f5f3ed]"
                         />
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditingContact({
-                              id: lead.id,
-                              field: 'phone',
-                              value: lead.phone || '',
-                            })
-                          }
-                          title="Click to add or edit phone / WhatsApp"
-                          className="mt-0.5 block text-left text-[#7c786c] hover:text-[#f5c518]"
-                        >
-                          {lead.phone || '+ Add phone'}
-                        </button>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingContact({
+                                id: lead.id,
+                                field: 'phone',
+                                value: lead.phone || '',
+                              })
+                            }
+                            title="Click to add or edit phone / WhatsApp"
+                            className={`text-left hover:text-[#f5c518] ${lead.phone ? 'text-[#f5f3ed]' : 'text-[#7c786c]'}`}
+                          >
+                            {lead.phone || '+ Add phone'}
+                          </button>
+                          {lead.phone && PHONE_TYPE_LABEL[lead.phoneType] && (
+                            <span className="rounded border border-[#f5c518]/20 bg-[#050504] px-1.5 py-0.5 text-[10px] text-[#a6a295]">
+                              {PHONE_TYPE_LABEL[lead.phoneType]}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="tabular py-3 pr-4 text-right align-middle font-mono text-xs text-[#f5f3ed]">
@@ -1073,6 +1134,15 @@ export function LeadsPage() {
                     </td>
                     <td className="py-3 pl-2 pr-4 text-right align-middle">
                       <div className="inline-flex items-center justify-end gap-1">
+                        {lead.telUrl && (
+                          <a
+                            href={lead.telUrl}
+                            title={`Call ${lead.phone}`}
+                            className="flex h-7 w-7 items-center justify-center rounded-md border border-[#f5c518]/30 bg-[#f5c518]/10 text-[#f5c518] transition-colors hover:bg-[#f5c518]/20"
+                          >
+                            <Phone className="h-3.5 w-3.5" strokeWidth={1.6} />
+                          </a>
+                        )}
                         <button
                           type="button"
                           disabled={enriching}
@@ -1082,6 +1152,17 @@ export function LeadsPage() {
                         >
                           <PhoneCall className="h-3.5 w-3.5" strokeWidth={1.6} />
                         </button>
+                        {lead.googleMapsUrl && (
+                          <a
+                            href={lead.googleMapsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open location in Google Maps"
+                            className="flex h-7 w-7 items-center justify-center rounded-md text-[#7c786c] hover:bg-[#17150f] hover:text-[#f5c518]"
+                          >
+                            <MapPin className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          </a>
+                        )}
                         {!lead.phone && !lead.email && (
                           <a
                             href={`https://www.google.com/search?q=${encodeURIComponent(`${lead.businessName} ${lead.city || ''} phone contact`)}`}
@@ -1109,7 +1190,7 @@ export function LeadsPage() {
                             target="_blank"
                             rel="noopener noreferrer"
                             title="Open in WhatsApp"
-                            className="flex h-7 w-7 items-center justify-center rounded-md text-[#7c786c] hover:bg-[#17150f] hover:text-[#f5f3ed]"
+                            className="flex h-7 w-7 items-center justify-center rounded-md text-[#52c48a] hover:bg-[#52c48a]/15"
                           >
                             <MessageCircle className="h-4 w-4" strokeWidth={1.5} />
                           </a>

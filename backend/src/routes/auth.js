@@ -34,20 +34,29 @@ const registerLimiter = rateLimit({
   message: { error: 'Too many sign-up attempts from this IP. Please try again later.' },
 });
 
+const DUMMY_PASSWORD = hashPassword('lok-industries-dummy-timing-shield');
+
 async function createSession(req, res, userId) {
   const rawToken = generateSessionToken();
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + env.sessionTtlDays * 24 * 60 * 60 * 1000);
 
-  await prisma.session.create({
-    data: {
-      tokenHash,
-      userId,
-      userAgent: (req.headers['user-agent'] || '').slice(0, 250) || null,
-      ipAddress: (req.ip || '').slice(0, 64) || null,
-      expiresAt,
-    },
-  });
+  await Promise.all([
+    prisma.session.create({
+      data: {
+        tokenHash,
+        userId,
+        userAgent: (req.headers['user-agent'] || '').slice(0, 250) || null,
+        ipAddress: (req.ip || '').slice(0, 64) || null,
+        expiresAt,
+      },
+    }),
+    prisma.session
+      .deleteMany({
+        where: { userId, expiresAt: { lt: new Date() } },
+      })
+      .catch(() => {}),
+  ]);
 
   setSessionCookie(res, rawToken, expiresAt);
   return { token: rawToken, expiresAt };
@@ -92,7 +101,7 @@ router.post('/setup', authLimiter, async (req, res, next) => {
   try {
     const existingCount = await prisma.userSettings.count();
     if (existingCount > 0) {
-      return res.status(403).json({ error: 'JARVIS owner account is already initialized.' });
+      return res.status(403).json({ error: 'Owner account is already initialized.' });
     }
 
     const data = parseBody(setupSchema, req, res);
@@ -172,7 +181,13 @@ router.post('/login', authLimiter, async (req, res, next) => {
       where: { ownerEmail: data.ownerEmail.toLowerCase() },
     });
 
-    if (!user || !verifyPassword(data.password, user.passwordHash, user.passwordSalt)) {
+    if (!user) {
+      // Constant-time scrypt check to prevent email enumeration via response timing
+      verifyPassword(data.password, DUMMY_PASSWORD.hash, DUMMY_PASSWORD.salt);
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    if (!verifyPassword(data.password, user.passwordHash, user.passwordSalt)) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 

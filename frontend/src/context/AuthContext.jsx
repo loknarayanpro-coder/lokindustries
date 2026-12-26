@@ -28,7 +28,7 @@ export function AuthProvider({ children }) {
       setState((prev) => ({
         ...prev,
         loading: false,
-        error: err.message || 'Unable to reach JARVIS backend.',
+        error: err.message || 'Unable to reach LOK INDUSTRIES backend.',
       }));
     }
   }, []);

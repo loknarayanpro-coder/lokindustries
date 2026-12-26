@@ -38,6 +38,8 @@ function formatAddress(tags = {}) {
     tags['addr:street'],
     tags['addr:suburb'],
     tags['addr:city'],
+    tags['addr:district'],
+    tags['addr:state'],
     tags['addr:postcode'],
   ]
     .filter(Boolean)
@@ -55,11 +57,11 @@ function mapElements(elements, query, location) {
       const websiteUrl = normalizeWebsiteUrl(rawSite);
       const hasWebsite = Boolean(websiteUrl);
       const rawPhone = (
-        tags.phone ||
-        tags['contact:phone'] ||
+        tags['contact:whatsapp'] ||
         tags['contact:mobile'] ||
         tags.mobile ||
-        tags['contact:whatsapp'] ||
+        tags.phone ||
+        tags['contact:phone'] ||
         ''
       )
         .split(/[;,]/)[0]
@@ -69,7 +71,7 @@ function mapElements(elements, query, location) {
       const lat = el.lat ?? el.center?.lat;
       const lon = el.lon ?? el.center?.lon;
       const googleMapsUrl =
-        lat && lon
+        lat != null && lon != null
           ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${location}`)}`
           : '';
 
