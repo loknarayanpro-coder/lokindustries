@@ -120,6 +120,16 @@ export async function searchIndiaRestros({
             ? `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}%20(${encodeURIComponent(name)})`
             : '');
 
+        const rating =
+          typeof item.rating_external === 'number'
+            ? item.rating_external
+            : Number.isFinite(Number(item.rating_external?.value))
+              ? Number(item.rating_external.value)
+              : null;
+        const reviewCount = Number.isFinite(Number(item.rating_external?.count))
+          ? Number(item.rating_external.count)
+          : null;
+
         results.push({
           googlePlaceId: `irr:${item.id}`,
           businessName: name.slice(0, 140),
@@ -130,16 +140,16 @@ export async function searchIndiaRestros({
           email: '',
           websiteUrl: websiteUrl.slice(0, 300),
           hasWebsite,
-          rating: item.rating_external ?? null,
-          reviewCount: null,
+          rating,
+          reviewCount,
           googleMapsUrl: mapsUrl,
           priorityScore: computeLeadScore({
             hasWebsite,
             websiteUrl,
             phone,
             email: '',
-            rating: item.rating_external ?? null,
-            reviewCount: null,
+            rating,
+            reviewCount,
           }),
         });
         if (results.length >= limit) break;
