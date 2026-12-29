@@ -45,6 +45,8 @@ import {
   normalizeBusinessName,
 } from '../services/outreach/contactEnricher.js';
 import { fetchOsmContactsForScope } from '../services/outreach/osmPlacesService.js';
+import { searchIndiaRestros } from '../services/outreach/indiarestrosService.js';
+import { searchFoursquarePlaces } from '../services/outreach/foursquarePlacesService.js';
 import { matchesCategory, resolveCategories } from '../services/outreach/categoryTaxonomy.js';
 
 export function leadNameKey(lead) {
@@ -415,6 +417,8 @@ const discoverSchema = z.object({
   location: z.string().trim().min(2, 'Location is required').max(120),
   maxResults: z.number().int().min(1).max(100).optional(),
   onlyNoWebsite: z.boolean().optional(),
+  phoneOnly: z.boolean().optional(),
+  foursquareKey: z.string().trim().max(200).optional(),
 });
 
 const importCsvSchema = z.object({
@@ -835,17 +839,79 @@ router.post('/leads/discover-free', async (req, res, next) => {
     const data = parseBody(discoverSchema, req, res);
     if (!data) return;
 
-    const results = await searchFreeOpenStreetMap({
+    const phoneOnly = Boolean(data.phoneOnly);
+    const limit = Math.min(
+      phoneOnly ? 25 : 100,
+      data.maxResults || (phoneOnly ? 25 : 100),
+    );
+    const sources = [];
+    const mergeIn = (incoming) => {
+      const seenNames = new Set(results.map((r) => leadNameKey(r)));
+      const seenPhones = new Set(
+        results.map((r) => parseIndianPhone(r.phone).e164).filter(Boolean),
+      );
+      for (const item of incoming) {
+        if (results.length >= limit) break;
+        const nameKey = leadNameKey(item);
+        const phoneKey = parseIndianPhone(item.phone).e164;
+        if (seenNames.has(nameKey) || (phoneKey && seenPhones.has(phoneKey))) continue;
+        seenNames.add(nameKey);
+        if (phoneKey) seenPhones.add(phoneKey);
+        results.push(item);
+      }
+    };
+
+    // Stage 1: free OpenStreetMap (only contact-tagged shops in phone-verified mode).
+    let results = await searchFreeOpenStreetMap({
       query: data.query,
       location: data.location,
-      maxResults: data.maxResults || 100,
+      maxResults: phoneOnly ? Math.max(limit, 40) : limit,
       onlyNoWebsite: Boolean(data.onlyNoWebsite),
+      contactOnly: phoneOnly,
     });
+    if (results.length > 0) sources.push('OpenStreetMap');
+
+    // Stage 2: free keyless IndiaRestros for Indian food categories (published phones).
+    if (phoneOnly && results.length < limit) {
+      const foodLeads = await searchIndiaRestros({
+        query: data.query,
+        location: data.location,
+        maxResults: limit - results.length,
+        onlyNoWebsite: Boolean(data.onlyNoWebsite),
+      });
+      if (foodLeads.length > 0) {
+        mergeIn(foodLeads);
+        sources.push('IndiaRestros');
+      }
+    }
+
+    // Stage 3: optional free Foursquare key (500 free Pro calls/month, no card).
+    if (phoneOnly && results.length < limit && data.foursquareKey) {
+      const fsqLeads = await searchFoursquarePlaces({
+        apiKey: data.foursquareKey,
+        query: data.query,
+        location: data.location,
+        maxResults: limit - results.length,
+        onlyNoWebsite: Boolean(data.onlyNoWebsite),
+      });
+      if (fsqLeads.length > 0) {
+        mergeIn(fsqLeads);
+        sources.push('Foursquare');
+      }
+    }
+
+    if (phoneOnly) {
+      results = sortLeadsForDisplay(
+        results.filter((l) => Boolean(String(l.phone || '').trim())),
+      ).slice(0, limit);
+    }
 
     const { added, duplicates, enriched, savedLeads } = await saveDiscoveredResults(
       req.user.id,
       results,
-      'openstreetmap',
+      phoneOnly && sources.includes('IndiaRestros') && !sources.includes('OpenStreetMap')
+        ? 'indiarestros'
+        : 'openstreetmap',
     );
     const settings = await ensureOutreachSettings(req.user.id);
     const autoContacts = await autoEnrichContacts({
@@ -858,7 +924,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
     await prisma.leadSearchLog.create({
       data: {
         userId: req.user.id,
-        query: `${data.query} (Free OSM)`,
+        query: `${data.query}${phoneOnly ? ' (25 verified numbers)' : ' (Free OSM)'}`,
         location: data.location,
         onlyNoWebsite: Boolean(data.onlyNoWebsite),
         resultsCount: results.length,
@@ -867,7 +933,10 @@ router.post('/leads/discover-free', async (req, res, next) => {
     });
 
     res.json({
-      source: 'openstreetmap',
+      source: phoneOnly ? 'verified-phones' : 'openstreetmap',
+      sources,
+      phoneOnly,
+      withPhoneCount: results.filter((l) => Boolean(l.phone)).length,
       resultsCount: results.length,
       added,
       enriched,

@@ -61,15 +61,17 @@ export function LeadsPage() {
   // null = no leads requested yet; leads stay hidden until a search or explicit "Show saved leads".
   const [displayScope, setDisplayScope] = useState(null);
   const fetchedScopeRef = useRef(undefined);
-  const [googleKeyInput, setGoogleKeyInput] = useState('');
-  const [savingKey, setSavingKey] = useState(false);
+  const [foursquareKey, setFoursquareKey] = useState(
+    () => localStorage.getItem('lok.foursquareKey') || '',
+  );
 
   const [discoverForm, setDiscoverForm] = useState({
     query: '',
     location: '',
-    maxResults: 100,
+    maxResults: 25,
     onlyNoWebsite: true,
-    provider: 'free', // defaults to 100% free OpenStreetMap (no API key needed!)
+    phoneOnly: true, // default: 25 leads that actually have a published phone number
+    provider: 'free', // defaults to 100% free sources (no paid API key needed!)
   });
   const [discovering, setDiscovering] = useState(false);
   const [mapQuery, setMapQuery] = useState('');
@@ -241,14 +243,24 @@ export function LeadsPage() {
     if (combinedQuery) setMapQuery(combinedQuery);
     try {
       const endpoint = discoverForm.provider === 'google' ? '/leads/discover' : '/leads/discover-free';
-      const label = discoverForm.provider === 'google' ? 'Google Places' : 'OpenStreetMap (Free)';
+      const phoneOnly = discoverForm.provider === 'free' && discoverForm.phoneOnly;
+      const label =
+        discoverForm.provider === 'google'
+          ? 'Google Places'
+          : phoneOnly
+            ? 'Free phone-verified search'
+            : 'OpenStreetMap (Free)';
       const res = await apiFetch(endpoint, {
         method: 'POST',
         body: {
           query: discoverForm.query,
           location: discoverForm.location,
-          maxResults: Number(discoverForm.maxResults),
+          maxResults: Number(phoneOnly ? 25 : discoverForm.maxResults),
           onlyNoWebsite: discoverForm.onlyNoWebsite,
+          phoneOnly,
+          ...(phoneOnly && foursquareKey.trim()
+            ? { foursquareKey: foursquareKey.trim() }
+            : {}),
         },
       });
       // Keep the lead table scoped to exactly what the owner just searched.
@@ -277,9 +289,9 @@ export function LeadsPage() {
         .join(', ');
       setFeedback({
         type: 'success',
-        text: `${label} returned ${res.resultsCount} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} updated, ${res.duplicates} skipped${
-          contactNote ? ` · auto-collected ${contactNote}` : ''
-        }`,
+        text: `${label} returned ${res.resultsCount}${phoneOnly ? ` (${res.withPhoneCount ?? res.resultsCount} with phone)` : ''} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} updated, ${res.duplicates} skipped${
+          phoneOnly && res.sources?.length ? ` · sources: ${res.sources.join(' + ')}` : ''
+        }${contactNote ? ` · auto-collected ${contactNote}` : ''}`,
       });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
@@ -301,31 +313,6 @@ export function LeadsPage() {
       status: 'all',
       noWebsiteOnly: false,
     });
-  };
-
-  const handleSaveGoogleKey = async (e) => {
-    e.preventDefault();
-    const key = googleKeyInput.trim();
-    if (!key) return;
-    setSavingKey(true);
-    setFeedback(null);
-    try {
-      await apiFetch('/outreach/settings', {
-        method: 'PATCH',
-        body: { googlePlacesApiKey: key },
-      });
-      const settingsRes = await apiFetch('/outreach/settings');
-      setOutreachSettings(settingsRes.settings);
-      setGoogleKeyInput('');
-      setFeedback({
-        type: 'success',
-        text: 'Google Places API key saved — click Get All Contacts to fill missing phone numbers.',
-      });
-    } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
-    } finally {
-      setSavingKey(false);
-    }
   };
 
   const handleAddLead = async (e) => {
@@ -663,43 +650,82 @@ export function LeadsPage() {
               </div>
               <span className="font-mono text-[11px] text-[#7c786c]">
                 {discoverForm.provider === 'free'
-                  ? 'Powered by OpenStreetMap · $0 forever'
+                  ? 'OpenStreetMap + IndiaRestros · free, no card'
                   : 'Requires Google Cloud Places API (New) key'}
               </span>
             </div>
 
-            {!outreachSettings?.googlePlacesConfigured && (
-              <div className="rounded-lg border border-[#f5c518]/28 bg-[#030302] px-3.5 py-3 text-xs text-[#a6a295]">
-                <div className="flex items-start gap-2">
-                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#d99b38]" />
-                  <span>
-                    Free OpenStreetMap has phone numbers for only a few Indian shops. Paste your
-                    Google Places API key here to auto-fill real phone numbers, emails & websites
-                    for every business in your chosen category & city.
+            {discoverForm.provider === 'free' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDiscoverForm((f) => ({ ...f, phoneOnly: true, maxResults: 25 }))
+                  }
+                  className={`rounded border px-3 py-1 text-xs transition-colors ${
+                    discoverForm.phoneOnly
+                      ? 'border-[#52c48a]/60 bg-[#52c48a]/15 text-[#52c48a]'
+                      : 'border-[#f5c518]/20 bg-[#050504] text-[#a6a295] hover:text-[#f5f3ed]'
+                  }`}
+                >
+                  25 verified phone numbers (Free)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDiscoverForm((f) => ({ ...f, phoneOnly: false, maxResults: 100 }))
+                  }
+                  className={`rounded border px-3 py-1 text-xs transition-colors ${
+                    !discoverForm.phoneOnly
+                      ? 'border-[#f5c518]/60 bg-[#f5c518]/15 text-[#f5c518]'
+                      : 'border-[#f5c518]/20 bg-[#050504] text-[#a6a295] hover:text-[#f5f3ed]'
+                  }`}
+                >
+                  Up to 100 results (any contact)
+                </button>
+                {discoverForm.phoneOnly && (
+                  <span className="text-[11px] text-[#7c786c]">
+                    Only real published numbers — no blank rows
                   </span>
+                )}
+              </div>
+            )}
+
+            {discoverForm.provider === 'free' && discoverForm.phoneOnly && (
+              <div className="rounded-lg border border-[#52c48a]/25 bg-[#030302] px-3.5 py-3 text-xs text-[#a6a295]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong className="text-[#52c48a]">Free phone sources:</strong> OpenStreetMap +
+                    IndiaRestros need no key. For Gyms, Dentists, Salons & other non-food niches,
+                    add a free Foursquare key (500 calls/month, no card) to reach 25 numbers.
+                  </span>
+                  <a
+                    href="https://foursquare.com/developers/signup"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="shrink-0 text-[#f5f3ed] underline underline-offset-4"
+                  >
+                    Get free Foursquare key ↗
+                  </a>
                 </div>
-                <form onSubmit={handleSaveGoogleKey} className="mt-2.5 flex flex-wrap gap-2">
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   <input
                     type="password"
-                    value={googleKeyInput}
-                    onChange={(e) => setGoogleKeyInput(e.target.value)}
-                    placeholder="Paste Google Places API key (AIza…)"
+                    value={foursquareKey}
+                    onChange={(e) => {
+                      setFoursquareKey(e.target.value);
+                      localStorage.setItem('lok.foursquareKey', e.target.value.trim());
+                    }}
+                    placeholder="Optional free Foursquare Service API key"
                     className="h-8 min-w-[240px] flex-1 rounded border border-[#f5c518]/25 bg-[#0c0b08] px-2.5 font-mono text-xs text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
                   />
-                  <button
-                    type="submit"
-                    disabled={savingKey || !googleKeyInput.trim()}
-                    className="h-8 rounded border border-[#f5c518]/50 bg-[#f5c518]/15 px-3 text-xs text-[#f5c518] hover:bg-[#f5c518]/25 disabled:opacity-50"
-                  >
-                    {savingKey ? 'Saving…' : 'Save key'}
-                  </button>
                   <Link
                     to="/outreach?tab=settings"
-                    className="inline-flex h-8 items-center text-xs text-[#f5f3ed] underline underline-offset-4"
+                    className="inline-flex h-8 items-center text-xs text-[#a6a295] underline underline-offset-4 hover:text-[#f5f3ed]"
                   >
-                    Full setup
+                    Google key (optional)
                   </Link>
-                </form>
+                </div>
               </div>
             )}
 
@@ -760,13 +786,13 @@ export function LeadsPage() {
               </div>
               <div className="space-y-1.5">
                 <label className="block text-xs text-[#a6a295]" htmlFor="gpMax">
-                  Max results
+                  Max results {discoverForm.phoneOnly && discoverForm.provider === 'free' ? '(verified phones)' : ''}
                 </label>
                 <input
                   id="gpMax"
                   type="number"
                   min="1"
-                  max="100"
+                  max={discoverForm.phoneOnly && discoverForm.provider === 'free' ? 25 : 100}
                   value={discoverForm.maxResults}
                   onChange={(e) => setDiscoverForm((f) => ({ ...f, maxResults: e.target.value }))}
                   className="tabular h-9 w-full rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 font-mono text-sm text-[#f5f3ed] focus:border-[#f5c518]"

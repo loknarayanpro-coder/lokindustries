@@ -147,6 +147,7 @@ export async function searchFreeOpenStreetMap({
   location,
   maxResults = 100,
   onlyNoWebsite = false,
+  contactOnly = false,
 }) {
   const geoUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(location.trim())}&format=json&limit=1`;
   const geoRes = await fetch(geoUrl, {
@@ -220,10 +221,11 @@ out center ${OVERPASS_FETCH_CAP};`;
   let mapped = mapElements(elements, query, location, categories);
   const seen = new Set(mapped.map((m) => m.googlePlaceId));
   let filtered = onlyNoWebsite ? mapped.filter((l) => !l.hasWebsite) : mapped;
+  if (contactOnly) filtered = filtered.filter((l) => Boolean(l.phone));
 
   // Stage 2: Only if fewer than limit contact-verified leads exist, top up with other shops
-  // in the SAME chosen categories.
-  if (filtered.length < limit) {
+  // in the SAME chosen categories (skipped when the owner asked for phone-verified leads only).
+  if (!contactOnly && filtered.length < limit) {
     const broadParts = filters
       .flatMap((f) => [`node${f}["name"](${bbox});`, `way${f}["name"](${bbox});`])
       .join('\n  ');
