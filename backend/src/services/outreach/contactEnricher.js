@@ -1,4 +1,4 @@
-import { computeLeadScore, parseIndianPhone } from './leadScorer.js';
+import { computeLeadScore, normalizeIndianPhone, parseIndianPhone } from './leadScorer.js';
 
 const USER_AGENT = 'LokIndustriesClientHub/1.0 (public contact lookup)';
 const FETCH_TIMEOUT_MS = 6000;
@@ -6,6 +6,59 @@ const FETCH_TIMEOUT_MS = 6000;
 const JUNK_EMAIL_DOMAIN =
   /example\.|sentry\.|wixpress\.|wix\.|squarespace\.|cloudflare\.|googleapis\.|w3\.org|schema\.org|wordpress\.|gravatar\.|placeholder\.|yourdomain\./i;
 const JUNK_EMAIL_EXT = /\.(png|jpg|jpeg|gif|svg|webp|css|js|woff|woff2|ttf|ico)$/i;
+const SPAM_PAGE_PATTERN =
+  /parimatch|aviator|online casino|casino royale|betting bonus|slot machine|gambling involves risk|crash game|betting strategies/i;
+const NAME_STOP_WORDS = new Set(['the', 'and', 'of', 'for', 'a', 'an', 'dr', 'pvt', 'ltd', 'llp', 'co']);
+
+/**
+ * Normalizes business names for safe cross-source matching (OSM / Google Places).
+ */
+export function normalizeBusinessName(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((token) => token && !NAME_STOP_WORDS.has(token))
+    .join(' ');
+}
+
+/**
+ * Returns true only when two names refer to the same business closely enough to
+ * safely copy contact details between them. Prevents attaching a phone number
+ * from another branch or a similarly named business (e.g. "Yalamuri Wines"
+ * must never be used for "Yalamuri Bar And Restaurant").
+ */
+export function businessNamesMatch(a, b) {
+  const normA = normalizeBusinessName(a);
+  const normB = normalizeBusinessName(b);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  const setA = new Set(normA.split(' '));
+  const setB = new Set(normB.split(' '));
+  const shared = [...setA].filter((token) => setB.has(token)).length;
+  const union = new Set([...setA, ...setB]).size;
+  return union > 0 && shared / union >= 0.85;
+}
+
+function extractCoordsFromUrl(rawUrl = '') {
+  const str = String(rawUrl || '');
+  const placeMatch = str.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  if (placeMatch) return { lat: Number(placeMatch[1]), lon: Number(placeMatch[2]) };
+  const atMatch = str.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (atMatch) return { lat: Number(atMatch[1]), lon: Number(atMatch[2]) };
+  return null;
+}
+
+function distanceKm(a, b) {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLon = (b.lon - a.lon) * rad;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
 
 /**
  * Blocks SSRF attempts by allowing only public http(s) URLs with no private IPs or credentials.
@@ -108,7 +161,7 @@ function normalizePhone(raw) {
   return parsed.isValid ? parsed.formatted : null;
 }
 
-async function fetchHtml(startUrl) {
+async function fetchHtml(startUrl, { businessName = '', requireNameMatch = false } = {}) {
   let currentUrl = startUrl;
   for (let hop = 0; hop < 3; hop += 1) {
     if (!isSafePublicUrl(currentUrl)) return '';
@@ -127,8 +180,19 @@ async function fetchHtml(startUrl) {
       if (!res.ok) return '';
       const ct = res.headers.get('content-type') || '';
       if (!ct.includes('text/html')) return '';
-      const text = await res.text();
-      return text.slice(0, 250000);
+      const text = (await res.text()).slice(0, 250000);
+      // Expired business domains are frequently repurposed for gambling/affiliate spam.
+      // Never scrape contact numbers from those pages or from unrelated websites.
+      if ((text.match(SPAM_PAGE_PATTERN) || []).length >= 2) return '';
+      if (requireNameMatch && businessName) {
+        const title = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '';
+        const normTitle = normalizeBusinessName(title);
+        const nameTokens = normalizeBusinessName(businessName).split(' ').filter((t) => t.length >= 3);
+        if (normTitle && nameTokens.length && !nameTokens.some((t) => normTitle.includes(t))) {
+          return '';
+        }
+      }
+      return text;
     } catch {
       return '';
     }
@@ -136,29 +200,96 @@ async function fetchHtml(startUrl) {
   return '';
 }
 
-async function lookupOsmExtratags(businessName, city) {
-  const q = [businessName, city].filter(Boolean).join(' ');
+async function lookupOsmExtratags(lead) {
+  const q = [lead.businessName, lead.city].filter(Boolean).join(' ');
   if (!q) return { phone: '', email: '' };
   try {
-    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1&extratags=1`;
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5&extratags=1`;
     const res = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
       signal: AbortSignal.timeout(7000),
     });
     if (!res.ok) return { phone: '', email: '' };
-    const data = await res.json().catch(() => []);
-    const tags = data?.[0]?.extratags || {};
-    const phone =
-      tags['contact:whatsapp'] ||
-      tags['contact:mobile'] ||
-      tags.mobile ||
-      tags['contact:phone'] ||
-      tags.phone ||
-      '';
-    const email = tags['contact:email'] || tags.email || '';
-    return { phone: String(phone).trim(), email: String(email).trim().toLowerCase() };
+    const candidates = await res.json().catch(() => []);
+    if (!Array.isArray(candidates)) return { phone: '', email: '' };
+    const leadCoords = extractCoordsFromUrl(lead.googleMapsUrl);
+
+    for (const candidate of candidates) {
+      const candidateName =
+        candidate.name || String(candidate.display_name || '').split(',')[0].trim();
+      if (!businessNamesMatch(lead.businessName, candidateName)) continue;
+      const lat = Number(candidate.lat);
+      const lon = Number(candidate.lon);
+      if (
+        leadCoords &&
+        Number.isFinite(lat) &&
+        Number.isFinite(lon) &&
+        distanceKm(leadCoords, { lat, lon }) > 2
+      ) {
+        continue;
+      }
+      const tags = candidate.extratags || {};
+      const phone = String(
+        tags['contact:whatsapp'] ||
+          tags['contact:mobile'] ||
+          tags.mobile ||
+          tags['contact:phone'] ||
+          tags.phone ||
+          '',
+      ).trim();
+      const email = String(tags['contact:email'] || tags.email || '')
+        .trim()
+        .toLowerCase();
+      if (phone || email) return { phone, email };
+    }
+    return { phone: '', email: '' };
   } catch {
     return { phone: '', email: '' };
+  }
+}
+
+const GOOGLE_PLACES_SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
+
+/**
+ * Last-resort fallback via the owner's configured official Google Places API key.
+ * Only accepts a phone when the returned place name (and city/coordinates, when
+ * available) confidently match the lead, so numbers are never mixed up.
+ */
+async function lookupGooglePlacesContact(lead, apiKey) {
+  if (!apiKey || !apiKey.trim() || !lead.businessName) return { phone: '' };
+  try {
+    const textQuery = [lead.businessName, lead.city].filter(Boolean).join(' ');
+    const res = await fetch(GOOGLE_PLACES_SEARCH_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey.trim(),
+        'X-Goog-FieldMask':
+          'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.googleMapsUri',
+      },
+      body: JSON.stringify({ textQuery, maxResultCount: 5, languageCode: 'en' }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return { phone: '' };
+    const data = await res.json().catch(() => ({}));
+    const places = Array.isArray(data?.places) ? data.places : [];
+    const leadCoords = extractCoordsFromUrl(lead.googleMapsUrl);
+    const cityNorm = normalizeBusinessName(lead.city);
+
+    for (const place of places) {
+      const placeName = place.displayName?.text || '';
+      if (!businessNamesMatch(lead.businessName, placeName)) continue;
+      const addressNorm = normalizeBusinessName(place.formattedAddress || '');
+      if (cityNorm && !addressNorm.includes(cityNorm)) continue;
+      const placeCoords = extractCoordsFromUrl(place.googleMapsUri || '');
+      if (leadCoords && placeCoords && distanceKm(leadCoords, placeCoords) > 2) continue;
+      const rawPhone = place.internationalPhoneNumber || place.nationalPhoneNumber || '';
+      const phone = normalizeIndianPhone(rawPhone);
+      if (phone) return { phone };
+    }
+    return { phone: '' };
+  } catch {
+    return { phone: '' };
   }
 }
 
@@ -166,14 +297,17 @@ async function lookupOsmExtratags(businessName, city) {
  * Attempts to automatically discover publicly listed email & mobile/WhatsApp
  * details for a Lead without inventing any data or overwriting user entries.
  */
-export async function enrichLeadContacts(lead) {
+export async function enrichLeadContacts(lead, { googlePlacesKey = '' } = {}) {
   let foundEmail = '';
   let foundPhone = '';
   const sources = [];
 
   // 1. Public website homepage + /contact page crawl (SSRF-protected)
   if (lead.websiteUrl && isSafePublicUrl(lead.websiteUrl)) {
-    const homeHtml = await fetchHtml(lead.websiteUrl);
+    const homeHtml = await fetchHtml(lead.websiteUrl, {
+      businessName: lead.businessName,
+      requireNameMatch: true,
+    });
     if (homeHtml) {
       const homeContacts = extractContactsFromHtml(homeHtml);
       if (homeContacts.emails[0]) {
@@ -208,7 +342,7 @@ export async function enrichLeadContacts(lead) {
 
   // 2. Fallback: OpenStreetMap Nominatim extratags lookup (works even for NO-SITE shops!)
   if ((!lead.email && !foundEmail) || (!lead.phone && !foundPhone)) {
-    const osm = await lookupOsmExtratags(lead.businessName, lead.city);
+    const osm = await lookupOsmExtratags(lead);
     if (!lead.email && !foundEmail && osm.email && isValidEmail(osm.email)) {
       foundEmail = osm.email;
       sources.push('openstreetmap');
@@ -219,6 +353,15 @@ export async function enrichLeadContacts(lead) {
         foundPhone = normalized;
         if (!sources.includes('openstreetmap')) sources.push('openstreetmap');
       }
+    }
+  }
+
+  // 3. Official Google Places fallback (only when the owner configured a key)
+  if (!lead.phone && !foundPhone && googlePlacesKey) {
+    const google = await lookupGooglePlacesContact(lead, googlePlacesKey);
+    if (google.phone) {
+      foundPhone = google.phone;
+      sources.push('google-places');
     }
   }
 

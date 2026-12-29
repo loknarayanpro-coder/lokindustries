@@ -29,11 +29,26 @@ export function normalizeWebsiteUrl(raw) {
 }
 
 // Major Indian STD landline prefixes (leading 0 dropped) so landlines like 080-2528-1309
-// or +91 80 2528 1309 are NOT misclassified as mobile numbers starting with 6-9.
-const INDIAN_STD_2DIGIT = /^(11|22|33|40|44|20|79|80)/;
-const INDIAN_STD_3DIGIT = /^(120|124|141|172|261|265|361|413|422|431|452|471|484|512|522|612|674|712|731|755|821|824|831|891)/;
-const INDIAN_STD_2DIGIT_SEP = /^\+?\s*91[\s.-]+(11|22|33|40|44|20|79|80)[\s.-]+/;
-const INDIAN_STD_3DIGIT_SEP = /^\+?\s*91[\s.-]+(120|124|141|172|261|265|361|413|422|431|452|471|484|512|522|612|674|712|731|755|821|824|831|891)[\s.-]+/;
+// or +91 877 222 3822 (Tirupati) are NOT misclassified as mobile numbers starting with 6-9.
+const STD_2DIGIT = '11|22|33|40|44|20|79|80';
+const STD_3DIGIT = [
+  '120', '124', '129', '135', '141', '151', '172', '181', '183',
+  '261', '265',
+  '361', '364',
+  '413', '422', '431',
+  '452', '471', '484',
+  '512', '522', '542',
+  '612', '631',
+  '674',
+  '712', '731', '755',
+  '821', '824', '831',
+  '841', '845', '846', '851', '854', '856', '857', '859', '861', '863',
+  '866', '870', '872', '874', '877', '878', '883', '884', '891', '892', '894',
+].join('|');
+const INDIAN_STD_2DIGIT = new RegExp(`^(${STD_2DIGIT})`);
+const INDIAN_STD_3DIGIT = new RegExp(`^(${STD_3DIGIT})`);
+const INDIAN_STD_2DIGIT_SEP = new RegExp(`^\\+?\\s*91[\\s.-]+(${STD_2DIGIT})[\\s.-]+`);
+const INDIAN_STD_3DIGIT_SEP = new RegExp(`^\\+?\\s*91[\\s.-]+(${STD_3DIGIT})[\\s.-]+`);
 
 function emptyPhone() {
   return {

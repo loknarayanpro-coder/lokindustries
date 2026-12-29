@@ -173,7 +173,7 @@ export function LeadsPage() {
       });
       setFeedback({
         type: 'success',
-        text: `${label} returned ${res.resultsCount} results: ${res.added} added, ${res.duplicates} skipped`,
+        text: `${label} returned ${res.resultsCount} results: ${res.added} added, ${res.enriched || 0} contact-updated, ${res.duplicates} skipped`,
       });
       await loadAll();
     } catch (err) {

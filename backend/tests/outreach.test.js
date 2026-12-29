@@ -28,7 +28,13 @@ const { createApp } = await import('../src/app.js');
 const { prisma } = await import('../src/config/db.js');
 const { computeLeadScore, buildWhatsappLink, normalizeIndianPhone, parseIndianPhone } = await import('../src/services/outreach/leadScorer.js');
 const { parseLeadsCsv } = await import('../src/services/outreach/csvParser.js');
-const { extractContactsFromHtml } = await import('../src/services/outreach/contactEnricher.js');
+const {
+  extractContactsFromHtml,
+  enrichLeadContacts,
+  businessNamesMatch,
+  normalizeBusinessName,
+} = await import('../src/services/outreach/contactEnricher.js');
+const { sortLeadsForDisplay, mergeDiscoveredLead, leadNameKey } = await import('../src/routes/leads.js');
 
 const app = createApp();
 let server;
@@ -282,4 +288,88 @@ test('Indian phone normalizer formats mobiles, trunk zeros, and detects landline
   assert.equal(blrLandline.formatted, '+91 80 2528 1309');
   assert.equal(blrLandline.isMobile, false);
   assert.equal(buildWhatsappLink('08025281309'), null);
+
+  // Tirupati STD 0877 starts with 8, but is a landline, not a WhatsApp mobile.
+  const tirupatiLandline = parseIndianPhone('+91 877 222 3822');
+  assert.equal(tirupatiLandline.formatted, '+91 877 222 3822');
+  assert.equal(tirupatiLandline.phoneType, 'landline');
+  assert.equal(tirupatiLandline.isMobile, false);
+  assert.equal(buildWhatsappLink('+91 877 222 3822'), null);
+  assert.equal(parseIndianPhone('08772223822').phoneType, 'landline');
+});
+
+test('business name matching rejects similarly named but different businesses', () => {
+  assert.equal(normalizeBusinessName('Yalamuri Bar & Restaurant'), 'yalamuri bar restaurant');
+  assert.equal(businessNamesMatch('Yalamuri Bar And Restaurant', 'Yalamuri Bar & Restaurant'), true);
+  assert.equal(businessNamesMatch('Yalamuri Bar And Restaurant', 'Yalamuri Wines'), false);
+  assert.equal(businessNamesMatch('Smile Dental Care', 'City Smile Dental Care'), false);
+  assert.equal(businessNamesMatch('Smile Dental Care', 'Smile Dental Care'), true);
+});
+
+test('contact enricher ignores hijacked gambling/spam pages', async () => {
+  // smiledentalcaretpt.com (listed on Google for Smile Dental Care, Tirupati)
+  // was repurposed into a gambling affiliate page; its numbers must not be scraped.
+  const enriched = await enrichLeadContacts({
+    businessName: 'Smile Dental Care',
+    city: 'Tirupati',
+    phone: '',
+    email: '',
+    websiteUrl: 'http://smiledentalcaretpt.com/',
+    hasWebsite: true,
+    rating: null,
+    reviewCount: null,
+    googleMapsUrl: 'https://www.google.com/maps/place?q=place_id:ChIJgT2dawFLTToRw-doCW8C72s',
+  });
+  assert.equal(enriched.foundPhone, '');
+  assert.equal(enriched.foundEmail, '');
+});
+
+test('discovery merges missing contacts and sorts leads deterministically', () => {
+  const existing = {
+    businessName: 'Smile Dental Care',
+    city: 'Tirupati',
+    phone: '',
+    email: '',
+    websiteUrl: '',
+    hasWebsite: false,
+    rating: null,
+    reviewCount: null,
+    googlePlaceId: 'osm:node/7807266434',
+    googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=Smile+Dental+Care+Tirupati',
+    priorityScore: 45,
+    updatedAt: new Date('2026-01-01T00:00:00Z'),
+  };
+  const googleResult = {
+    businessName: 'Smile Dental Care',
+    city: 'Tirupati',
+    phone: '+91 877 222 3822',
+    email: '',
+    websiteUrl: '',
+    hasWebsite: false,
+    rating: 3.8,
+    reviewCount: 23,
+    googlePlaceId: 'ChIJgT2dawFLTToRw-doCW8C72s',
+    googleMapsUrl: 'https://www.google.com/maps/place?q=place_id:ChIJgT2dawFLTToRw-doCW8C72s',
+    priorityScore: 70,
+  };
+
+  assert.equal(leadNameKey(existing), leadNameKey(googleResult));
+  const merged = mergeDiscoveredLead(existing, googleResult);
+  assert.equal(merged.enriched, true);
+  assert.equal(merged.data.phone, '+91 877 222 3822');
+  assert.equal(merged.data.rating, 3.8);
+  assert.ok(merged.data.priorityScore > existing.priorityScore);
+
+  // Own contact must never be overwritten by a later discovery run.
+  const noOverwrite = mergeDiscoveredLead({ ...existing, phone: '+91 90000 11111' }, googleResult);
+  assert.equal(noOverwrite.data.phone, undefined);
+
+  const ordered = sortLeadsForDisplay([
+    { businessName: 'Zeta Clinic', city: 'Tirupati', phone: '', email: '', priorityScore: 45, hasWebsite: false },
+    { ...existing, ...merged.data, updatedAt: new Date('2026-01-02T00:00:00Z') },
+    { businessName: 'Alpha Clinic', city: 'Tirupati', phone: '+91 90000 22222', email: '', priorityScore: 60, hasWebsite: false },
+  ]);
+  assert.equal(ordered[0].businessName, 'Smile Dental Care');
+  assert.equal(ordered[1].businessName, 'Alpha Clinic');
+  assert.equal(ordered[2].businessName, 'Zeta Clinic');
 });

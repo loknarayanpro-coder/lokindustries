@@ -37,7 +37,136 @@ function serializeLead(lead) {
 import { parseLeadsCsv } from '../services/outreach/csvParser.js';
 import { searchGooglePlaces } from '../services/outreach/googlePlacesService.js';
 import { searchFreeOpenStreetMap } from '../services/outreach/osmPlacesService.js';
-import { enrichLeadContacts } from '../services/outreach/contactEnricher.js';
+import { enrichLeadContacts, normalizeBusinessName } from '../services/outreach/contactEnricher.js';
+
+export function leadNameKey(lead) {
+  return `${normalizeBusinessName(lead.businessName)}::${normalizeBusinessName(lead.city)}`;
+}
+
+function hasContact(lead) {
+  return Boolean(String(lead.phone || '').trim() || String(lead.email || '').trim());
+}
+
+/** Deterministic contact-first ordering so rows never appear randomly jumbled. */
+export function sortLeadsForDisplay(leads) {
+  return [...leads].sort((a, b) => {
+    if (hasContact(a) !== hasContact(b)) return hasContact(a) ? -1 : 1;
+    const scoreDiff = (b.priorityScore || 0) - (a.priorityScore || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    if (Boolean(a.hasWebsite) !== Boolean(b.hasWebsite)) return a.hasWebsite ? 1 : -1;
+    const nameDiff = String(a.businessName || '').localeCompare(
+      String(b.businessName || ''),
+      undefined,
+      { sensitivity: 'base' },
+    );
+    if (nameDiff !== 0) return nameDiff;
+    return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
+  });
+}
+
+/**
+ * Fills only missing contact/listing fields from a newer discovery result.
+ * Never overwrites contact details the owner entered or enriched previously.
+ */
+export function mergeDiscoveredLead(existing, item) {
+  const updates = {};
+  const fill = (key, value) => {
+    if (value && !existing[key]) updates[key] = value;
+  };
+  fill('phone', item.phone);
+  fill('email', item.email);
+  fill('websiteUrl', item.websiteUrl);
+  fill('address', item.address);
+  fill('category', item.category);
+  fill('googlePlaceId', item.googlePlaceId);
+  fill('googleMapsUrl', item.googleMapsUrl);
+  if (item.hasWebsite && !existing.hasWebsite) updates.hasWebsite = true;
+  if (typeof item.rating === 'number' && existing.rating == null) updates.rating = item.rating;
+  if (typeof item.reviewCount === 'number' && existing.reviewCount == null) {
+    updates.reviewCount = item.reviewCount;
+  }
+
+  if (Object.keys(updates).length === 0) return { data: null, enriched: false };
+
+  const websiteUrl = updates.websiteUrl || existing.websiteUrl || '';
+  const phone = updates.phone || existing.phone || '';
+  const email = updates.email || existing.email || '';
+  const hasWebsite = Boolean(websiteUrl) || Boolean(existing.hasWebsite);
+  updates.priorityScore = computeLeadScore({
+    hasWebsite,
+    websiteUrl,
+    phone,
+    email,
+    rating: updates.rating ?? existing.rating ?? null,
+    reviewCount: updates.reviewCount ?? existing.reviewCount ?? null,
+  });
+  return { data: updates, enriched: true };
+}
+
+async function saveDiscoveredResults(userId, results, source) {
+  const existingLeads = await prisma.lead.findMany({ where: { userId } });
+  const byPlaceId = new Map();
+  const byNameKey = new Map();
+  for (const lead of existingLeads) {
+    if (lead.googlePlaceId) byPlaceId.set(lead.googlePlaceId, lead);
+    const key = leadNameKey(lead);
+    if (!byNameKey.has(key)) byNameKey.set(key, lead);
+  }
+
+  let added = 0;
+  let duplicates = 0;
+  let enriched = 0;
+  const savedLeads = [];
+
+  for (const item of results) {
+    const key = leadNameKey(item);
+    const existing =
+      (item.googlePlaceId ? byPlaceId.get(item.googlePlaceId) : null) || byNameKey.get(key);
+
+    if (existing) {
+      const merged = mergeDiscoveredLead(existing, item);
+      if (!merged.enriched) {
+        duplicates += 1;
+        continue;
+      }
+      const updated = await prisma.lead.update({
+        where: { id: existing.id },
+        data: merged.data,
+      });
+      if (updated.googlePlaceId) byPlaceId.set(updated.googlePlaceId, updated);
+      byNameKey.set(leadNameKey(updated), updated);
+      savedLeads.push(updated);
+      enriched += 1;
+      continue;
+    }
+
+    const created = await prisma.lead.create({
+      data: {
+        userId,
+        source,
+        googlePlaceId: item.googlePlaceId || null,
+        businessName: item.businessName,
+        category: item.category || '',
+        address: item.address || '',
+        city: item.city || '',
+        phone: item.phone || '',
+        email: item.email || '',
+        websiteUrl: item.websiteUrl || '',
+        hasWebsite: Boolean(item.hasWebsite),
+        rating: item.rating ?? null,
+        reviewCount: item.reviewCount ?? null,
+        googleMapsUrl: item.googleMapsUrl || '',
+        priorityScore: item.priorityScore,
+      },
+    });
+    if (created.googlePlaceId) byPlaceId.set(created.googlePlaceId, created);
+    byNameKey.set(leadNameKey(created), created);
+    savedLeads.push(created);
+    added += 1;
+  }
+
+  return { added, duplicates, enriched, savedLeads };
+}
 import { generateOutreachDraft } from '../services/outreach/messageGenerator.js';
 import { getTodaySentCounts, sendApprovedMessage } from '../services/outreach/senderService.js';
 
@@ -404,7 +533,7 @@ router.get('/leads', async (req, res, next) => {
     });
 
     res.json({
-      leads: leads.map((l) => ({
+      leads: sortLeadsForDisplay(leads).map((l) => ({
         ...serializeLead(l),
         messageCount: l._count.messages,
       })),
@@ -476,15 +605,13 @@ router.post('/leads/import-csv', async (req, res, next) => {
       where: { userId: req.user.id },
       select: { businessName: true, city: true },
     });
-    const seen = new Set(
-      existing.map((e) => `${e.businessName.toLowerCase()}::${(e.city || '').toLowerCase()}`),
-    );
+    const seen = new Set(existing.map(leadNameKey));
 
     let added = 0;
     let skipped = 0;
 
     for (const row of parsed.slice(0, 250)) {
-      const dedupeKey = `${row.businessName.toLowerCase()}::${(row.city || '').toLowerCase()}`;
+      const dedupeKey = leadNameKey(row);
       if (seen.has(dedupeKey)) {
         skipped += 1;
         continue;
@@ -539,41 +666,11 @@ router.post('/leads/discover-free', async (req, res, next) => {
       onlyNoWebsite: Boolean(data.onlyNoWebsite),
     });
 
-    let added = 0;
-    let duplicates = 0;
-    const savedLeads = [];
-
-    for (const item of results) {
-      const exists = await prisma.lead.findFirst({
-        where: { userId: req.user.id, googlePlaceId: item.googlePlaceId },
-      });
-      if (exists) {
-        duplicates += 1;
-        continue;
-      }
-
-      const created = await prisma.lead.create({
-        data: {
-          userId: req.user.id,
-          source: 'openstreetmap',
-          googlePlaceId: item.googlePlaceId,
-          businessName: item.businessName,
-          category: item.category,
-          address: item.address,
-          city: item.city,
-          phone: item.phone,
-          email: item.email,
-          websiteUrl: item.websiteUrl,
-          hasWebsite: item.hasWebsite,
-          rating: item.rating,
-          reviewCount: item.reviewCount,
-          googleMapsUrl: item.googleMapsUrl,
-          priorityScore: item.priorityScore,
-        },
-      });
-      savedLeads.push(created);
-      added += 1;
-    }
+    const { added, duplicates, enriched, savedLeads } = await saveDiscoveredResults(
+      req.user.id,
+      results,
+      'openstreetmap',
+    );
 
     await prisma.leadSearchLog.create({
       data: {
@@ -590,6 +687,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
       source: 'openstreetmap',
       resultsCount: results.length,
       added,
+      enriched,
       duplicates,
       leads: savedLeads.map(serializeLead),
     });
@@ -617,43 +715,11 @@ router.post('/leads/discover', async (req, res, next) => {
       onlyNoWebsite: Boolean(data.onlyNoWebsite),
     });
 
-    let added = 0;
-    let duplicates = 0;
-    const savedLeads = [];
-
-    for (const item of results) {
-      if (item.googlePlaceId) {
-        const exists = await prisma.lead.findFirst({
-          where: { userId: req.user.id, googlePlaceId: item.googlePlaceId },
-        });
-        if (exists) {
-          duplicates += 1;
-          continue;
-        }
-      }
-
-      const created = await prisma.lead.create({
-        data: {
-          userId: req.user.id,
-          source: 'google_places',
-          googlePlaceId: item.googlePlaceId,
-          businessName: item.businessName,
-          category: item.category,
-          address: item.address,
-          city: item.city,
-          phone: item.phone,
-          email: '',
-          websiteUrl: item.websiteUrl,
-          hasWebsite: item.hasWebsite,
-          rating: item.rating,
-          reviewCount: item.reviewCount,
-          googleMapsUrl: item.googleMapsUrl,
-          priorityScore: item.priorityScore,
-        },
-      });
-      savedLeads.push(created);
-      added += 1;
-    }
+    const { added, duplicates, enriched, savedLeads } = await saveDiscoveredResults(
+      req.user.id,
+      results,
+      'google_places',
+    );
 
     await prisma.leadSearchLog.create({
       data: {
@@ -669,6 +735,7 @@ router.post('/leads/discover', async (req, res, next) => {
     res.json({
       resultsCount: results.length,
       added,
+      enriched,
       duplicates,
       leads: savedLeads.map(serializeLead),
     });
@@ -752,6 +819,9 @@ router.post('/leads/enrich', async (req, res, next) => {
       return res.status(404).json({ error: 'No matching leads found.' });
     }
 
+    const settings = await ensureOutreachSettings(req.user.id);
+    const googlePlacesKey = resolveOutreachRuntime(settings).googlePlacesKey;
+
     let updatedCount = 0;
     let foundEmails = 0;
     let foundPhones = 0;
@@ -762,7 +832,7 @@ router.post('/leads/enrich', async (req, res, next) => {
     const worker = async () => {
       while (cursor < leads.length) {
         const lead = leads[cursor++];
-        const enriched = await enrichLeadContacts(lead);
+        const enriched = await enrichLeadContacts(lead, { googlePlacesKey });
         if (enriched.changed) {
           await prisma.lead.update({
             where: { id: lead.id },
@@ -1175,10 +1245,12 @@ router.delete('/outreach/messages/:id', async (req, res, next) => {
 
 router.get('/outreach/export', async (req, res, next) => {
   try {
-    const leads = await prisma.lead.findMany({
-      where: { userId: req.user.id },
-      orderBy: [{ priorityScore: 'desc' }, { updatedAt: 'desc' }],
-    });
+    const leads = sortLeadsForDisplay(
+      await prisma.lead.findMany({
+        where: { userId: req.user.id },
+        orderBy: [{ priorityScore: 'desc' }, { updatedAt: 'desc' }],
+      }),
+    );
 
     const escape = (val, isPhone = false) => {
       let s = String(val ?? '');
