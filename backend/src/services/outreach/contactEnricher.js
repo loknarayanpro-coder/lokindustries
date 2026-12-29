@@ -29,7 +29,7 @@ export function normalizeBusinessName(raw) {
  * from another branch or a similarly named business (e.g. "Yalamuri Wines"
  * must never be used for "Yalamuri Bar And Restaurant").
  */
-export function businessNamesMatch(a, b) {
+export function businessNamesMatch(a, b, { closeCoordinates = false } = {}) {
   const normA = normalizeBusinessName(a);
   const normB = normalizeBusinessName(b);
   if (!normA || !normB) return false;
@@ -38,7 +38,13 @@ export function businessNamesMatch(a, b) {
   const setB = new Set(normB.split(' '));
   const shared = [...setA].filter((token) => setB.has(token)).length;
   const union = new Set([...setA, ...setB]).size;
-  return union > 0 && shared / union >= 0.85;
+  if (union > 0 && shared / union >= 0.85) return true;
+  // Same exact coordinates are strong proof it's the same shop even if one
+  // listing adds a generic suffix like "Gym" or "Studio".
+  if (closeCoordinates && shared >= 2 && (normA.includes(normB) || normB.includes(normA))) {
+    return true;
+  }
+  return false;
 }
 
 function extractCoordsFromUrl(rawUrl = '') {
@@ -47,6 +53,8 @@ function extractCoordsFromUrl(rawUrl = '') {
   if (placeMatch) return { lat: Number(placeMatch[1]), lon: Number(placeMatch[2]) };
   const atMatch = str.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
   if (atMatch) return { lat: Number(atMatch[1]), lon: Number(atMatch[2]) };
+  const queryMatch = str.match(/[?&]query=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)/i);
+  if (queryMatch) return { lat: Number(queryMatch[1]), lon: Number(queryMatch[2]) };
   return null;
 }
 
@@ -204,7 +212,7 @@ async function lookupOsmExtratags(lead) {
   const q = [lead.businessName, lead.city].filter(Boolean).join(' ');
   if (!q) return { phone: '', email: '' };
   try {
-    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5&extratags=1`;
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=8&extratags=1`;
     const res = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
       signal: AbortSignal.timeout(7000),
@@ -217,15 +225,15 @@ async function lookupOsmExtratags(lead) {
     for (const candidate of candidates) {
       const candidateName =
         candidate.name || String(candidate.display_name || '').split(',')[0].trim();
-      if (!businessNamesMatch(lead.businessName, candidateName)) continue;
       const lat = Number(candidate.lat);
       const lon = Number(candidate.lon);
-      if (
-        leadCoords &&
-        Number.isFinite(lat) &&
-        Number.isFinite(lon) &&
-        distanceKm(leadCoords, { lat, lon }) > 2
-      ) {
+      const hasCoords =
+        leadCoords && Number.isFinite(lat) && Number.isFinite(lon);
+      const km = hasCoords ? distanceKm(leadCoords, { lat, lon }) : null;
+      if (km != null && km > 2) continue;
+      if (!businessNamesMatch(lead.businessName, candidateName, {
+        closeCoordinates: km != null && km <= 0.15,
+      })) {
         continue;
       }
       const tags = candidate.extratags || {};
@@ -255,7 +263,7 @@ const GOOGLE_PLACES_SEARCH_URL = 'https://places.googleapis.com/v1/places:search
  * Only accepts a phone when the returned place name (and city/coordinates, when
  * available) confidently match the lead, so numbers are never mixed up.
  */
-async function lookupGooglePlacesContact(lead, apiKey) {
+export async function lookupGooglePlacesContact(lead, apiKey) {
   if (!apiKey || !apiKey.trim() || !lead.businessName) return { phone: '' };
   try {
     const textQuery = [lead.businessName, lead.city].filter(Boolean).join(' ');
@@ -265,9 +273,9 @@ async function lookupGooglePlacesContact(lead, apiKey) {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey.trim(),
         'X-Goog-FieldMask':
-          'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.googleMapsUri',
+          'places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.googleMapsUri',
       },
-      body: JSON.stringify({ textQuery, maxResultCount: 5, languageCode: 'en' }),
+      body: JSON.stringify({ textQuery, maxResultCount: 10, languageCode: 'en' }),
       signal: AbortSignal.timeout(7000),
     });
     if (!res.ok) return { phone: '' };
@@ -278,11 +286,23 @@ async function lookupGooglePlacesContact(lead, apiKey) {
 
     for (const place of places) {
       const placeName = place.displayName?.text || '';
-      if (!businessNamesMatch(lead.businessName, placeName)) continue;
+      const placeCoords =
+        place.location?.latitude != null && place.location?.longitude != null
+          ? { lat: Number(place.location.latitude), lon: Number(place.location.longitude) }
+          : extractCoordsFromUrl(place.googleMapsUri || '');
+      const km =
+        leadCoords && placeCoords && Number.isFinite(placeCoords.lat)
+          ? distanceKm(leadCoords, placeCoords)
+          : null;
+      if (km != null && km > 2) continue;
+      if (!businessNamesMatch(lead.businessName, placeName, {
+        closeCoordinates: km != null && km <= 0.15,
+      })) {
+        continue;
+      }
       const addressNorm = normalizeBusinessName(place.formattedAddress || '');
-      if (cityNorm && !addressNorm.includes(cityNorm)) continue;
-      const placeCoords = extractCoordsFromUrl(place.googleMapsUri || '');
-      if (leadCoords && placeCoords && distanceKm(leadCoords, placeCoords) > 2) continue;
+      // City text is only required when we have no coordinates to confirm the location.
+      if (km == null && cityNorm && !addressNorm.includes(cityNorm)) continue;
       const rawPhone = place.internationalPhoneNumber || place.nationalPhoneNumber || '';
       const phone = normalizeIndianPhone(rawPhone);
       if (phone) return { phone };

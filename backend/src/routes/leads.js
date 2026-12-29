@@ -37,7 +37,11 @@ function serializeLead(lead) {
 import { parseLeadsCsv } from '../services/outreach/csvParser.js';
 import { searchGooglePlaces } from '../services/outreach/googlePlacesService.js';
 import { searchFreeOpenStreetMap } from '../services/outreach/osmPlacesService.js';
-import { enrichLeadContacts, normalizeBusinessName } from '../services/outreach/contactEnricher.js';
+import {
+  enrichLeadContacts,
+  lookupGooglePlacesContact,
+  normalizeBusinessName,
+} from '../services/outreach/contactEnricher.js';
 
 export function leadNameKey(lead) {
   return `${normalizeBusinessName(lead.businessName)}::${normalizeBusinessName(lead.city)}`;
@@ -167,6 +171,48 @@ async function saveDiscoveredResults(userId, results, source) {
 
   return { added, duplicates, enriched, savedLeads };
 }
+
+/**
+ * Free OSM has phone tags for only a small share of Indian shops. When the owner
+ * configured an official Google Places key, auto-fill missing phones for the
+ * newly discovered batch so the results are actually callable.
+ */
+export async function enrichDiscoveredPhones(savedLeads, apiKey, maxLeads = 40) {
+  if (!apiKey || !apiKey.trim()) return 0;
+  const targets = savedLeads.filter((l) => !l.phone).slice(0, maxLeads);
+  let cursor = 0;
+  let phonesFound = 0;
+  const worker = async () => {
+    while (cursor < targets.length) {
+      const lead = targets[cursor++];
+      const { phone } = await lookupGooglePlacesContact(lead, apiKey);
+      if (!phone) continue;
+      try {
+        const updated = await prisma.lead.update({
+          where: { id: lead.id },
+          data: {
+            phone,
+            priorityScore: computeLeadScore({
+              hasWebsite: lead.hasWebsite,
+              websiteUrl: lead.websiteUrl,
+              phone,
+              email: lead.email,
+              rating: lead.rating,
+              reviewCount: lead.reviewCount,
+            }),
+          },
+        });
+        Object.assign(lead, updated);
+        phonesFound += 1;
+      } catch {
+        // Ignore a single failed update rather than aborting the batch.
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, targets.length) }, worker));
+  return phonesFound;
+}
+
 import { generateOutreachDraft } from '../services/outreach/messageGenerator.js';
 import { getTodaySentCounts, sendApprovedMessage } from '../services/outreach/senderService.js';
 
@@ -671,6 +717,11 @@ router.post('/leads/discover-free', async (req, res, next) => {
       results,
       'openstreetmap',
     );
+    const settings = await ensureOutreachSettings(req.user.id);
+    const phonesFound = await enrichDiscoveredPhones(
+      savedLeads,
+      resolveOutreachRuntime(settings).googlePlacesKey,
+    );
 
     await prisma.leadSearchLog.create({
       data: {
@@ -689,6 +740,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
       added,
       enriched,
       duplicates,
+      phonesFound,
       leads: savedLeads.map(serializeLead),
     });
   } catch (err) {
@@ -720,6 +772,7 @@ router.post('/leads/discover', async (req, res, next) => {
       results,
       'google_places',
     );
+    const phonesFound = await enrichDiscoveredPhones(savedLeads, runtime.googlePlacesKey);
 
     await prisma.leadSearchLog.create({
       data: {
@@ -737,6 +790,7 @@ router.post('/leads/discover', async (req, res, next) => {
       added,
       enriched,
       duplicates,
+      phonesFound,
       leads: savedLeads.map(serializeLead),
     });
   } catch (err) {

@@ -31,6 +31,7 @@ const { parseLeadsCsv } = await import('../src/services/outreach/csvParser.js');
 const {
   extractContactsFromHtml,
   enrichLeadContacts,
+  lookupGooglePlacesContact,
   businessNamesMatch,
   normalizeBusinessName,
 } = await import('../src/services/outreach/contactEnricher.js');
@@ -304,6 +305,47 @@ test('business name matching rejects similarly named but different businesses', 
   assert.equal(businessNamesMatch('Yalamuri Bar And Restaurant', 'Yalamuri Wines'), false);
   assert.equal(businessNamesMatch('Smile Dental Care', 'City Smile Dental Care'), false);
   assert.equal(businessNamesMatch('Smile Dental Care', 'Smile Dental Care'), true);
+  assert.equal(
+    businessNamesMatch('Fastrack Fitness', 'Fastrack Fitness Studio'),
+    false,
+  );
+  assert.equal(
+    businessNamesMatch('Fastrack Fitness', 'Fastrack Fitness Studio', {
+      closeCoordinates: true,
+    }),
+    true,
+  );
+});
+
+test('Google Places contact lookup grabs phone for exact nearby match', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      places: [
+        {
+          displayName: { text: 'Fastrack Fitness Studio' },
+          formattedAddress: 'T Nagar, Chennai, Tamil Nadu',
+          location: { latitude: 13.04111, longitude: 80.23389 },
+          internationalPhoneNumber: '+91 98401 23456',
+        },
+      ],
+    }),
+  });
+  try {
+    const found = await lookupGooglePlacesContact(
+      {
+        businessName: 'Fastrack Fitness',
+        city: 'Chennai',
+        googleMapsUrl:
+          'https://www.google.com/maps/search/?api=1&query=13.041100,80.233900%20(Fastrack%20Fitness)',
+      },
+      'test-key',
+    );
+    assert.equal(found.phone, '+91 98401 23456');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('contact enricher ignores hijacked gambling/spam pages', async () => {

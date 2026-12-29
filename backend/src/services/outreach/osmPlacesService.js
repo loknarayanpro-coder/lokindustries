@@ -87,7 +87,7 @@ export function mapElements(elements, query, location, categories = []) {
       const lon = el.lon ?? el.center?.lon;
       const googleMapsUrl =
         lat != null && lon != null
-          ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${location}`)}`
+          ? `https://www.google.com/maps/search/?api=1&query=${Number(lat).toFixed(6)},${Number(lon).toFixed(6)}%20(${encodeURIComponent(name)})`
           : '';
       const category = canonicalCategory(rawCategory || query, categories);
 

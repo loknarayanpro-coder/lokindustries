@@ -221,9 +221,10 @@ export function LeadsPage() {
       );
       setCategoryFilters(chosenPresets);
       setCityFilter(discoverForm.location.trim().toLowerCase());
+      const phoneNote = res.phonesFound ? ` · ${res.phonesFound} phone(s) auto-filled` : '';
       setFeedback({
         type: 'success',
-        text: `${label} returned ${res.resultsCount} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} contact-updated, ${res.duplicates} skipped`,
+        text: `${label} returned ${res.resultsCount} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} contact-updated, ${res.duplicates} skipped${phoneNote}`,
       });
       await loadAll();
     } catch (err) {
@@ -540,17 +541,19 @@ export function LeadsPage() {
               </span>
             </div>
 
-            {discoverForm.provider === 'google' && !outreachSettings?.googlePlacesConfigured && (
+            {!outreachSettings?.googlePlacesConfigured && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3.5 py-2.5 text-xs text-[#a6a295]">
                 <span className="flex items-center gap-2">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]" />
-                  Google Places API key is not configured — switch to Free Search or add your key
+                  {discoverForm.provider === 'free'
+                    ? 'Free OpenStreetMap has phone numbers for only a few shops. Add a Google Places API key to auto-fill phone numbers on search & Find Contact.'
+                    : 'Google Places API key is not configured — switch to Free Search or add your key'}
                 </span>
                 <Link
                   to="/outreach?tab=settings"
                   className="font-medium text-[#f5f3ed] underline underline-offset-4"
                 >
-                  Open setup
+                  Add API key
                 </Link>
               </div>
             )}
@@ -901,6 +904,18 @@ export function LeadsPage() {
         >
           {selectedIds.size > 0 ? 'Clear' : 'Select all'}
         </button>
+
+        {selectedIds.size > 0 && (
+          <button
+            type="button"
+            disabled={enriching}
+            onClick={() => handleEnrich([...selectedIds])}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#f5c518]/40 bg-[#f5c518]/12 px-3 text-xs text-[#f5c518] hover:bg-[#f5c518]/20 disabled:opacity-50"
+          >
+            <PhoneCall className="h-3.5 w-3.5" />
+            {enriching ? 'Scanning…' : `Find Contact (${Math.min(selectedIds.size, 20)})`}
+          </button>
+        )}
       </div>
 
       {(categoryFilters.length > 0 || cityFilter) && (
