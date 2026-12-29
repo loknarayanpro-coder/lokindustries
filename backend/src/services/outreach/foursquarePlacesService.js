@@ -122,7 +122,9 @@ export async function searchFoursquarePlaces({
     if (!res.ok) {
       report.error =
         res.status === 401 || res.status === 403
-          ? 'Foursquare key rejected (check your Service API Key)'
+          ? apiKey.trim().startsWith('fsq3')
+            ? 'Old Foursquare fsq3… key rejected — generate a NEW Service API Key in Foursquare Developer Console (free, no card)'
+            : 'Foursquare Service API Key rejected — check the key in Foursquare Developer Console'
           : res.status === 429
             ? 'Foursquare free monthly calls exhausted'
             : `Foursquare HTTP ${res.status}`;
