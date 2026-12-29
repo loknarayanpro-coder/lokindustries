@@ -40,8 +40,12 @@ import { searchFreeOpenStreetMap } from '../services/outreach/osmPlacesService.j
 import {
   enrichLeadContacts,
   lookupGooglePlacesContact,
+  lookupWebsiteContacts,
+  matchOsmContactsToLeads,
   normalizeBusinessName,
 } from '../services/outreach/contactEnricher.js';
+import { fetchOsmContactsForScope } from '../services/outreach/osmPlacesService.js';
+import { matchesCategory, resolveCategories } from '../services/outreach/categoryTaxonomy.js';
 
 export function leadNameKey(lead) {
   return `${normalizeBusinessName(lead.businessName)}::${normalizeBusinessName(lead.city)}`;
@@ -173,44 +177,153 @@ async function saveDiscoveredResults(userId, results, source) {
 }
 
 /**
- * Free OSM has phone tags for only a small share of Indian shops. When the owner
- * configured an official Google Places key, auto-fill missing phones for the
- * newly discovered batch so the results are actually callable.
+ * Collects phone + website + email for ALL leads in the chosen category/city
+ * scope (including rows saved by earlier searches). First does one free bulk
+ * OpenStreetMap sweep, then fills the remaining gaps from the owner's official
+ * Google Places key and the businesses' own website contact pages.
  */
-export async function enrichDiscoveredPhones(savedLeads, apiKey, maxLeads = 40) {
-  if (!apiKey || !apiKey.trim()) return 0;
-  const targets = savedLeads.filter((l) => !l.phone).slice(0, maxLeads);
-  let cursor = 0;
+export async function autoEnrichContacts({
+  userId,
+  query = '',
+  location = '',
+  categoryFilters = [],
+  cityFilter = '',
+  apiKey,
+  limit = 100,
+}) {
+  const scopeQuery = categoryFilters.length ? categoryFilters.join(', ') : query;
+  const scopeLocation = (cityFilter || location || '').trim();
+  const categories = resolveCategories(scopeQuery);
+  const city = scopeLocation.toLowerCase();
+
+  const allLeads = await prisma.lead.findMany({ where: { userId } });
+  let targets = allLeads.filter((lead) => {
+    const leadCity = String(lead.city || '').trim().toLowerCase();
+    if (city && leadCity && leadCity !== city) return false;
+    if (categories.length > 0 && !categories.some((c) => matchesCategory(lead.category, c))) {
+      return false;
+    }
+    return !lead.phone || !lead.email || !lead.websiteUrl;
+  });
+
+  // Contact-less rows first so the most valuable lookups happen within the time budget.
+  targets = targets
+    .sort((a, b) => {
+      const score = (l) => (!l.phone ? 2 : 0) + (!l.websiteUrl ? 1 : 0) + (!l.email ? 1 : 0);
+      return score(b) - score(a);
+    })
+    .slice(0, Math.min(100, Math.max(1, Number(limit) || 100)));
+
   let phonesFound = 0;
+  let websitesFound = 0;
+  let emailsFound = 0;
+
+  const applyUpdate = async (lead, found) => {
+    const prevPhone = lead.phone;
+    const prevWebsite = lead.websiteUrl;
+    const prevEmail = lead.email;
+    const nextPhone = prevPhone || found.phone || '';
+    const nextWebsite = prevWebsite || found.websiteUrl || '';
+    const nextEmail = prevEmail || found.email || '';
+    if (
+      nextPhone === prevPhone &&
+      nextWebsite === prevWebsite &&
+      nextEmail === prevEmail
+    ) {
+      return false;
+    }
+    const updated = await prisma.lead.update({
+      where: { id: lead.id },
+      data: {
+        phone: nextPhone,
+        websiteUrl: nextWebsite,
+        hasWebsite: Boolean(nextWebsite),
+        email: nextEmail,
+        priorityScore: computeLeadScore({
+          hasWebsite: Boolean(nextWebsite),
+          websiteUrl: nextWebsite,
+          phone: nextPhone,
+          email: nextEmail,
+          rating: lead.rating,
+          reviewCount: lead.reviewCount,
+        }),
+      },
+    });
+    Object.assign(lead, updated);
+    if (!prevPhone && found.phone) phonesFound += 1;
+    if (!prevWebsite && found.websiteUrl) websitesFound += 1;
+    if (!prevEmail && found.email) emailsFound += 1;
+    return true;
+  };
+
+  // Stage 1: free single-request OpenStreetMap bulk contact sweep.
+  if (targets.length > 0 && scopeLocation) {
+    try {
+      const osmRows = await fetchOsmContactsForScope({
+        query: scopeQuery,
+        location: scopeLocation,
+      });
+      const matched = matchOsmContactsToLeads(targets, osmRows);
+      for (const [leadId, row] of matched) {
+        const lead = targets.find((t) => t.id === leadId);
+        if (!lead) continue;
+        const phone = !lead.phone && row.phone ? row.phone : '';
+        const websiteUrl = !lead.websiteUrl && row.websiteUrl ? row.websiteUrl : '';
+        const email = !lead.email && row.email ? row.email : '';
+        if (!phone && !websiteUrl && !email) continue;
+        try {
+          await applyUpdate(lead, { phone, websiteUrl, email });
+        } catch {
+          // Ignore single failed update.
+        }
+      }
+    } catch {
+      // Free sweep is best-effort; Google Places / website crawl still runs.
+    }
+  }
+
+  // Stage 2: official Google Places + own-website crawl for the remaining gaps.
+  let cursor = 0;
+  let websiteCrawls = 0;
+  const hasKey = Boolean(apiKey && apiKey.trim());
+
   const worker = async () => {
     while (cursor < targets.length) {
       const lead = targets[cursor++];
-      const { phone } = await lookupGooglePlacesContact(lead, apiKey);
-      if (!phone) continue;
       try {
-        const updated = await prisma.lead.update({
-          where: { id: lead.id },
-          data: {
-            phone,
-            priorityScore: computeLeadScore({
-              hasWebsite: lead.hasWebsite,
-              websiteUrl: lead.websiteUrl,
-              phone,
-              email: lead.email,
-              rating: lead.rating,
-              reviewCount: lead.reviewCount,
-            }),
-          },
-        });
-        Object.assign(lead, updated);
-        phonesFound += 1;
+        let phone = '';
+        let websiteUrl = '';
+        if (hasKey && (!lead.phone || !lead.websiteUrl)) {
+          const found = await lookupGooglePlacesContact(lead, apiKey);
+          phone = !lead.phone ? found.phone : '';
+          websiteUrl = !lead.websiteUrl ? found.websiteUrl : '';
+        }
+        const siteUrl = lead.websiteUrl || websiteUrl;
+        let email = '';
+        if ((!lead.email || !phone) && siteUrl && websiteCrawls < 12) {
+          websiteCrawls += 1;
+          const site = await lookupWebsiteContacts({ ...lead, websiteUrl: siteUrl });
+          email = !lead.email ? site.email : '';
+          if (!phone) phone = site.phone;
+        }
+        if (!phone && !websiteUrl && !email) continue;
+        await applyUpdate(lead, { phone, websiteUrl, email });
       } catch {
-        // Ignore a single failed update rather than aborting the batch.
+        // Ignore a single failed lookup rather than aborting the whole batch.
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(6, targets.length) }, worker));
-  return phonesFound;
+
+  if (targets.length > 0) {
+    await Promise.all(Array.from({ length: Math.min(12, targets.length) }, worker));
+  }
+  return {
+    checked: targets.length,
+    phonesFound,
+    websitesFound,
+    emailsFound,
+    needsGoogleKey: !hasKey,
+  };
 }
 
 import { generateOutreachDraft } from '../services/outreach/messageGenerator.js';
@@ -718,10 +831,12 @@ router.post('/leads/discover-free', async (req, res, next) => {
       'openstreetmap',
     );
     const settings = await ensureOutreachSettings(req.user.id);
-    const phonesFound = await enrichDiscoveredPhones(
-      savedLeads,
-      resolveOutreachRuntime(settings).googlePlacesKey,
-    );
+    const autoContacts = await autoEnrichContacts({
+      userId: req.user.id,
+      query: data.query,
+      location: data.location,
+      apiKey: resolveOutreachRuntime(settings).googlePlacesKey,
+    });
 
     await prisma.leadSearchLog.create({
       data: {
@@ -740,7 +855,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
       added,
       enriched,
       duplicates,
-      phonesFound,
+      autoContacts,
       leads: savedLeads.map(serializeLead),
     });
   } catch (err) {
@@ -772,7 +887,12 @@ router.post('/leads/discover', async (req, res, next) => {
       results,
       'google_places',
     );
-    const phonesFound = await enrichDiscoveredPhones(savedLeads, runtime.googlePlacesKey);
+    const autoContacts = await autoEnrichContacts({
+      userId: req.user.id,
+      query: data.query,
+      location: data.location,
+      apiKey: runtime.googlePlacesKey,
+    });
 
     await prisma.leadSearchLog.create({
       data: {
@@ -790,7 +910,7 @@ router.post('/leads/discover', async (req, res, next) => {
       added,
       enriched,
       duplicates,
-      phonesFound,
+      autoContacts,
       leads: savedLeads.map(serializeLead),
     });
   } catch (err) {
@@ -861,6 +981,34 @@ router.patch('/leads/:id', async (req, res, next) => {
   }
 });
 
+const enrichAllSchema = z.object({
+  categories: z.array(z.string().trim().max(120)).max(12).optional(),
+  category: z.string().trim().max(120).optional(),
+  city: z.string().trim().max(120).optional(),
+});
+
+router.post('/leads/enrich-all', async (req, res, next) => {
+  try {
+    const data = parseBody(enrichAllSchema, req, res);
+    if (!data) return;
+    const settings = await ensureOutreachSettings(req.user.id);
+    const runtime = resolveOutreachRuntime(settings);
+    const result = await autoEnrichContacts({
+      userId: req.user.id,
+      categoryFilters: data.categories?.length
+        ? data.categories
+        : data.category
+          ? [data.category]
+          : [],
+      cityFilter: data.city || '',
+      apiKey: runtime.googlePlacesKey,
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/leads/enrich', async (req, res, next) => {
   try {
     const data = parseBody(enrichSchema, req, res);
@@ -879,9 +1027,10 @@ router.post('/leads/enrich', async (req, res, next) => {
     let updatedCount = 0;
     let foundEmails = 0;
     let foundPhones = 0;
+    let foundWebsites = 0;
     const results = [];
 
-    // Run up to 4 public contact lookups in parallel
+    // Run up to 8 public contact lookups in parallel
     let cursor = 0;
     const worker = async () => {
       while (cursor < leads.length) {
@@ -893,12 +1042,15 @@ router.post('/leads/enrich', async (req, res, next) => {
             data: {
               email: enriched.email,
               phone: enriched.phone,
+              websiteUrl: enriched.websiteUrl,
+              hasWebsite: Boolean(enriched.websiteUrl),
               priorityScore: enriched.priorityScore,
             },
           });
           updatedCount += 1;
           if (enriched.foundEmail) foundEmails += 1;
           if (enriched.foundPhone) foundPhones += 1;
+          if (enriched.foundWebsite) foundWebsites += 1;
         }
         results.push({
           leadId: lead.id,
@@ -906,13 +1058,14 @@ router.post('/leads/enrich', async (req, res, next) => {
           changed: enriched.changed,
           foundEmail: enriched.foundEmail,
           foundPhone: enriched.foundPhone,
+          foundWebsite: enriched.foundWebsite,
           sources: enriched.sources,
         });
       }
     };
 
     await Promise.all(
-      Array.from({ length: Math.min(4, leads.length) }, () => worker()),
+      Array.from({ length: Math.min(8, leads.length) }, () => worker()),
     );
 
     res.json({
@@ -920,6 +1073,7 @@ router.post('/leads/enrich', async (req, res, next) => {
       updatedCount,
       foundEmails,
       foundPhones,
+      foundWebsites,
       results,
     });
   } catch (err) {

@@ -1,4 +1,9 @@
-import { computeLeadScore, normalizeIndianPhone, parseIndianPhone } from './leadScorer.js';
+import {
+  computeLeadScore,
+  normalizeIndianPhone,
+  normalizeWebsiteUrl,
+  parseIndianPhone,
+} from './leadScorer.js';
 
 const USER_AGENT = 'LokIndustriesClientHub/1.0 (public contact lookup)';
 const FETCH_TIMEOUT_MS = 6000;
@@ -47,7 +52,7 @@ export function businessNamesMatch(a, b, { closeCoordinates = false } = {}) {
   return false;
 }
 
-function extractCoordsFromUrl(rawUrl = '') {
+export function extractCoordsFromUrl(rawUrl = '') {
   const str = String(rawUrl || '');
   const placeMatch = str.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
   if (placeMatch) return { lat: Number(placeMatch[1]), lon: Number(placeMatch[2]) };
@@ -58,7 +63,7 @@ function extractCoordsFromUrl(rawUrl = '') {
   return null;
 }
 
-function distanceKm(a, b) {
+export function distanceKm(a, b) {
   const rad = Math.PI / 180;
   const dLat = (b.lat - a.lat) * rad;
   const dLon = (b.lon - a.lon) * rad;
@@ -264,7 +269,7 @@ const GOOGLE_PLACES_SEARCH_URL = 'https://places.googleapis.com/v1/places:search
  * available) confidently match the lead, so numbers are never mixed up.
  */
 export async function lookupGooglePlacesContact(lead, apiKey) {
-  if (!apiKey || !apiKey.trim() || !lead.businessName) return { phone: '' };
+  if (!apiKey || !apiKey.trim() || !lead.businessName) return { phone: '', websiteUrl: '' };
   try {
     const textQuery = [lead.businessName, lead.city].filter(Boolean).join(' ');
     const res = await fetch(GOOGLE_PLACES_SEARCH_URL, {
@@ -273,12 +278,12 @@ export async function lookupGooglePlacesContact(lead, apiKey) {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey.trim(),
         'X-Goog-FieldMask':
-          'places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.googleMapsUri',
+          'places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.googleMapsUri',
       },
       body: JSON.stringify({ textQuery, maxResultCount: 10, languageCode: 'en' }),
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(4500),
     });
-    if (!res.ok) return { phone: '' };
+    if (!res.ok) return { phone: '', websiteUrl: '' };
     const data = await res.json().catch(() => ({}));
     const places = Array.isArray(data?.places) ? data.places : [];
     const leadCoords = extractCoordsFromUrl(lead.googleMapsUrl);
@@ -305,12 +310,77 @@ export async function lookupGooglePlacesContact(lead, apiKey) {
       if (km == null && cityNorm && !addressNorm.includes(cityNorm)) continue;
       const rawPhone = place.internationalPhoneNumber || place.nationalPhoneNumber || '';
       const phone = normalizeIndianPhone(rawPhone);
-      if (phone) return { phone };
+      const websiteUrl = normalizeWebsiteUrl(place.websiteUri || '');
+      if (phone || websiteUrl) return { phone, websiteUrl };
     }
-    return { phone: '' };
+    return { phone: '', websiteUrl: '' };
   } catch {
-    return { phone: '' };
+    return { phone: '', websiteUrl: '' };
   }
+}
+
+/** Crawls a business's own website (home + contact pages) for email/phone. */
+export async function lookupWebsiteContacts(lead) {
+  if (!lead.websiteUrl || !isSafePublicUrl(lead.websiteUrl)) {
+    return { email: '', phone: '' };
+  }
+  let email = '';
+  let phone = '';
+  const homeHtml = await fetchHtml(lead.websiteUrl, {
+    businessName: lead.businessName,
+    requireNameMatch: true,
+  });
+  if (homeHtml) {
+    const found = extractContactsFromHtml(homeHtml);
+    email = found.emails[0] || '';
+    phone = found.phones[0] || '';
+    if (!email || !phone) {
+      const origin = new URL(lead.websiteUrl).origin;
+      for (const sub of ['/contact', '/contact-us', '/about']) {
+        if (email && phone) break;
+        const subHtml = await fetchHtml(`${origin}${sub}`);
+        if (!subHtml) continue;
+        const subFound = extractContactsFromHtml(subHtml);
+        if (!email) email = subFound.emails[0] || '';
+        if (!phone) phone = subFound.phones[0] || '';
+      }
+    }
+  }
+  return { email, phone };
+}
+
+/** Matches a bulk Overpass contact list back to saved leads without mixing shops. */
+export function matchOsmContactsToLeads(leads, osmResults) {
+  const contacts = new Map();
+  for (const lead of leads) {
+    const leadCoords = extractCoordsFromUrl(lead.googleMapsUrl);
+    const leadCity = normalizeBusinessName(lead.city);
+    for (const item of osmResults) {
+      if (lead.googlePlaceId && lead.googlePlaceId === item.googlePlaceId) {
+        contacts.set(lead.id, item);
+        break;
+      }
+      if (!item.phone && !item.email && !item.websiteUrl) continue;
+      const itemCoords = extractCoordsFromUrl(item.googleMapsUrl);
+      const km =
+        leadCoords && itemCoords ? distanceKm(leadCoords, itemCoords) : null;
+      if (km != null && km > 0.25) continue;
+      if (
+        !businessNamesMatch(lead.businessName, item.businessName, {
+          closeCoordinates: km != null && km <= 0.15,
+        })
+      ) {
+        continue;
+      }
+      if (km == null && leadCity) {
+        const itemCity = normalizeBusinessName(item.city);
+        if (itemCity && itemCity !== leadCity) continue;
+      }
+      contacts.set(lead.id, item);
+      break;
+    }
+  }
+  return contacts;
 }
 
 /**
@@ -320,44 +390,18 @@ export async function lookupGooglePlacesContact(lead, apiKey) {
 export async function enrichLeadContacts(lead, { googlePlacesKey = '' } = {}) {
   let foundEmail = '';
   let foundPhone = '';
+  let foundWebsite = '';
   const sources = [];
 
   // 1. Public website homepage + /contact page crawl (SSRF-protected)
-  if (lead.websiteUrl && isSafePublicUrl(lead.websiteUrl)) {
-    const homeHtml = await fetchHtml(lead.websiteUrl, {
-      businessName: lead.businessName,
-      requireNameMatch: true,
-    });
-    if (homeHtml) {
-      const homeContacts = extractContactsFromHtml(homeHtml);
-      if (homeContacts.emails[0]) {
-        foundEmail = homeContacts.emails[0];
-        sources.push('website');
-      }
-      if (homeContacts.phones[0]) {
-        foundPhone = homeContacts.phones[0];
-        if (!sources.includes('website')) sources.push('website');
-      }
-
-      // If still missing email or phone, check common contact page paths
-      if (!foundEmail || !foundPhone) {
-        const origin = new URL(lead.websiteUrl).origin;
-        for (const sub of ['/contact', '/contact-us', '/about']) {
-          if (foundEmail && foundPhone) break;
-          const subHtml = await fetchHtml(`${origin}${sub}`);
-          if (!subHtml) continue;
-          const subContacts = extractContactsFromHtml(subHtml);
-          if (!foundEmail && subContacts.emails[0]) {
-            foundEmail = subContacts.emails[0];
-            if (!sources.includes('contact-page')) sources.push('contact-page');
-          }
-          if (!foundPhone && subContacts.phones[0]) {
-            foundPhone = subContacts.phones[0];
-            if (!sources.includes('contact-page')) sources.push('contact-page');
-          }
-        }
-      }
-    }
+  const site = await lookupWebsiteContacts(lead);
+  if (site.email) {
+    foundEmail = site.email;
+    sources.push('website');
+  }
+  if (site.phone) {
+    foundPhone = site.phone;
+    if (!sources.includes('website')) sources.push('website');
   }
 
   // 2. Fallback: OpenStreetMap Nominatim extratags lookup (works even for NO-SITE shops!)
@@ -377,22 +421,29 @@ export async function enrichLeadContacts(lead, { googlePlacesKey = '' } = {}) {
   }
 
   // 3. Official Google Places fallback (only when the owner configured a key)
-  if (!lead.phone && !foundPhone && googlePlacesKey) {
+  if (googlePlacesKey && (!lead.phone && !foundPhone || !lead.websiteUrl && !foundWebsite)) {
     const google = await lookupGooglePlacesContact(lead, googlePlacesKey);
-    if (google.phone) {
+    if (google.phone && !lead.phone && !foundPhone) {
       foundPhone = google.phone;
-      sources.push('google-places');
+      if (!sources.includes('google-places')) sources.push('google-places');
+    }
+    if (google.websiteUrl && !lead.websiteUrl && !foundWebsite) {
+      foundWebsite = google.websiteUrl;
+      if (!sources.includes('google-places')) sources.push('google-places');
     }
   }
 
   const nextEmail = lead.email || foundEmail;
   const nextPhone = lead.phone || foundPhone;
+  const nextWebsite = lead.websiteUrl || foundWebsite;
   const changed =
-    (!lead.email && Boolean(foundEmail)) || (!lead.phone && Boolean(foundPhone));
+    (!lead.email && Boolean(foundEmail)) ||
+    (!lead.phone && Boolean(foundPhone)) ||
+    (!lead.websiteUrl && Boolean(foundWebsite));
 
   const priorityScore = computeLeadScore({
-    hasWebsite: lead.hasWebsite,
-    websiteUrl: lead.websiteUrl,
+    hasWebsite: Boolean(nextWebsite),
+    websiteUrl: nextWebsite,
     phone: nextPhone,
     email: nextEmail,
     rating: lead.rating,
@@ -402,8 +453,10 @@ export async function enrichLeadContacts(lead, { googlePlacesKey = '' } = {}) {
   return {
     email: nextEmail,
     phone: nextPhone,
+    websiteUrl: nextWebsite,
     foundEmail: !lead.email ? foundEmail : '',
     foundPhone: !lead.phone ? foundPhone : '',
+    foundWebsite: !lead.websiteUrl ? foundWebsite : '',
     changed,
     sources,
     priorityScore,

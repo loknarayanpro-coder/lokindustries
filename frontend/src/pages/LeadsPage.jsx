@@ -216,15 +216,21 @@ export function LeadsPage() {
         },
       });
       // Keep the lead table scoped to exactly what the owner just searched.
-      const chosenPresets = selectedNiches.filter((n) =>
-        NICHE_PRESETS.some((p) => p.label.toLowerCase() === n.toLowerCase()),
-      );
-      setCategoryFilters(chosenPresets);
+      setCategoryFilters(selectedNiches.map((n) => canonicalizeCategory(n)));
       setCityFilter(discoverForm.location.trim().toLowerCase());
-      const phoneNote = res.phonesFound ? ` · ${res.phonesFound} phone(s) auto-filled` : '';
+      const ac = res.autoContacts || {};
+      const contactNote = [
+        ac.phonesFound ? `${ac.phonesFound} phone(s)` : '',
+        ac.websitesFound ? `${ac.websitesFound} website(s)` : '',
+        ac.emailsFound ? `${ac.emailsFound} email(s)` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
       setFeedback({
         type: 'success',
-        text: `${label} returned ${res.resultsCount} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} contact-updated, ${res.duplicates} skipped${phoneNote}`,
+        text: `${label} returned ${res.resultsCount} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} updated, ${res.duplicates} skipped${
+          contactNote ? ` · auto-collected ${contactNote}` : ''
+        }`,
       });
       await loadAll();
     } catch (err) {
@@ -361,8 +367,41 @@ export function LeadsPage() {
         type: res.updatedCount > 0 ? 'success' : 'error',
         text:
           res.updatedCount > 0
-            ? `Found ${res.foundPhones} phone(s) and ${res.foundEmails} email(s) across ${res.checked} checked lead(s)`
+            ? `Found ${res.foundPhones} phone(s), ${res.foundEmails} email(s), ${res.foundWebsites || 0} website(s) across ${res.checked} checked lead(s)`
             : `No public phone or email listed online for the ${res.checked} checked lead(s) — tap Google Search on the row to look up manually`,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setEnriching(false);
+    }
+  };
+
+  const handleEnrichAll = async () => {
+    setEnriching(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/leads/enrich-all', {
+        method: 'POST',
+        body: {
+          categories: categoryFilters,
+          city: cityFilter,
+        },
+      });
+      const parts = [
+        res.phonesFound ? `${res.phonesFound} phone(s)` : '',
+        res.emailsFound ? `${res.emailsFound} email(s)` : '',
+        res.websitesFound ? `${res.websitesFound} website(s)` : '',
+      ].filter(Boolean);
+      const keyHint = res.needsGoogleKey
+        ? ' · Add a Google Places API key in Outreach → Setup to unlock the rest'
+        : '';
+      setFeedback({
+        type: parts.length > 0 ? 'success' : 'error',
+        text: parts.length > 0
+          ? `Auto-collected ${parts.join(', ')} across ${res.checked} scoped lead(s)${keyHint}`
+          : `No new public contacts found for ${res.checked} scoped lead(s)${keyHint}`,
       });
       await loadAll();
     } catch (err) {
@@ -833,13 +872,17 @@ export function LeadsPage() {
         </select>
 
         <select
-          value={categoryFilters[0] || 'all'}
+          value={categoryFilters.length === 1 ? categoryFilters[0] : 'all'}
           onChange={(e) =>
             setCategoryFilters(e.target.value === 'all' ? [] : [e.target.value])
           }
           className="h-9 rounded-lg border border-[#f5c518]/20 bg-[#0c0b08] px-3 text-xs text-[#f5f3ed] focus:border-[#f5c518]"
         >
-          <option value="all">All categories</option>
+          <option value="all">
+            {categoryFilters.length > 1
+              ? `${categoryFilters.length} categories selected`
+              : 'All categories'}
+          </option>
           {availableCategories.map((category) => (
             <option key={category} value={category}>
               {category}
@@ -895,6 +938,16 @@ export function LeadsPage() {
           }`}
         >
           Has Phone / Email
+        </button>
+
+        <button
+          type="button"
+          disabled={enriching || discovering}
+          onClick={handleEnrichAll}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#52c48a]/45 bg-[#52c48a]/12 px-3 text-xs text-[#9ae0be] hover:bg-[#52c48a]/20 disabled:opacity-50"
+        >
+          <PhoneCall className="h-3.5 w-3.5" />
+          {enriching ? 'Collecting…' : 'Get All Contacts'}
         </button>
 
         <button

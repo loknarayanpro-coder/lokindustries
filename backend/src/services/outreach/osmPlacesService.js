@@ -259,3 +259,56 @@ out center ${OVERPASS_FETCH_CAP};`;
 
   return filtered.slice(0, limit);
 }
+
+/**
+ * One-request free bulk contact sweep for a category + city scope.
+ * Used by "Get All Contacts" to top up existing leads with any phone/email/website
+ * tags mapped in OpenStreetMap, without hammering Nominatim per lead.
+ */
+export async function fetchOsmContactsForScope({ query, location }) {
+  const city = String(location || '').trim();
+  if (!city) return [];
+  try {
+    const geoRes = await fetch(
+      `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(city)}&format=json&limit=1`,
+      {
+        headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+        signal: AbortSignal.timeout(12000),
+      },
+    );
+    if (!geoRes.ok) return [];
+    const geoJson = await geoRes.json().catch(() => []);
+    if (!Array.isArray(geoJson) || geoJson.length === 0) return [];
+
+    const [s0, n0, w0, e0] = geoJson[0].boundingbox.map(Number);
+    let south = s0;
+    let north = n0;
+    let west = w0;
+    let east = e0;
+    const maxSpan = 0.35;
+    if (north - south > maxSpan) {
+      const mid = (south + north) / 2;
+      south = mid - maxSpan / 2;
+      north = mid + maxSpan / 2;
+    }
+    if (east - west > maxSpan) {
+      const mid = (west + east) / 2;
+      west = mid - maxSpan / 2;
+      east = mid + maxSpan / 2;
+    }
+    const bbox = `${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)}`;
+    const { categories, filters } = buildOverpassFilters(query);
+    const parts = filters
+      .flatMap((f) => [`node${f}["name"](${bbox});`, `way${f}["name"](${bbox});`])
+      .join('\n  ');
+    const overpassQuery = `[out:json][timeout:25];
+(
+  ${parts}
+);
+out center ${OVERPASS_FETCH_CAP};`;
+    const elements = await runOverpass(overpassQuery);
+    return mapElements(elements, query, city, categories);
+  } catch {
+    return [];
+  }
+}
