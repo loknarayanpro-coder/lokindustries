@@ -288,6 +288,8 @@ export async function lookupGooglePlacesContact(lead, apiKey) {
     const places = Array.isArray(data?.places) ? data.places : [];
     const leadCoords = extractCoordsFromUrl(lead.googleMapsUrl);
     const cityNorm = normalizeBusinessName(lead.city);
+    let bestWebsite = '';
+    let bestDistance = Infinity;
 
     for (const place of places) {
       const placeName = place.displayName?.text || '';
@@ -311,9 +313,14 @@ export async function lookupGooglePlacesContact(lead, apiKey) {
       const rawPhone = place.internationalPhoneNumber || place.nationalPhoneNumber || '';
       const phone = normalizeIndianPhone(rawPhone);
       const websiteUrl = normalizeWebsiteUrl(place.websiteUri || '');
-      if (phone || websiteUrl) return { phone, websiteUrl };
+      // Prefer a verified phone over a website-only match; keep the closest website as fallback.
+      if (phone) return { phone, websiteUrl };
+      if (websiteUrl && (km ?? Infinity) < bestDistance) {
+        bestDistance = km ?? Infinity;
+        bestWebsite = websiteUrl;
+      }
     }
-    return { phone: '', websiteUrl: '' };
+    return { phone: '', websiteUrl: bestWebsite };
   } catch {
     return { phone: '', websiteUrl: '' };
   }

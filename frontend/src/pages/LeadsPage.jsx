@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -58,6 +58,11 @@ export function LeadsPage() {
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [activePanel, setActivePanel] = useState('discover');
   const [feedback, setFeedback] = useState(null);
+  // null = no leads requested yet; leads stay hidden until a search or explicit "Show saved leads".
+  const [displayScope, setDisplayScope] = useState(null);
+  const fetchedScopeRef = useRef(undefined);
+  const [googleKeyInput, setGoogleKeyInput] = useState('');
+  const [savingKey, setSavingKey] = useState(false);
 
   const [discoverForm, setDiscoverForm] = useState({
     query: '',
@@ -97,32 +102,63 @@ export function LeadsPage() {
     }
   }, [provider?.configured]);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const qs = new URLSearchParams();
-      if (search.trim()) qs.set('search', search.trim());
-      if (statusFilter !== 'all') qs.set('status', statusFilter);
-      if (onlyNoWebsiteFilter) qs.set('noWebsite', 'true');
+  const fetchLeads = useCallback(
+    async (scope, overrides = {}) => {
+      try {
+        const q = overrides.search ?? search;
+        const status = overrides.status ?? statusFilter;
+        const noSite = overrides.noWebsiteOnly ?? onlyNoWebsiteFilter;
+        const qs = new URLSearchParams();
+        if (q.trim()) qs.set('search', q.trim());
+        if (status && status !== 'all') qs.set('status', status);
+        if (noSite) qs.set('noWebsite', 'true');
+        if (scope?.categories?.length) qs.set('category', scope.categories.join(', '));
+        if (scope?.city) qs.set('city', scope.city);
 
-      const [leadsRes, statsRes, settingsRes] = await Promise.all([
-        apiFetch(`/leads${qs.toString() ? `?${qs.toString()}` : ''}`),
-        apiFetch('/leads/stats'),
-        apiFetch('/outreach/settings'),
-      ]);
-      setLeads(leadsRes.leads || []);
-      setStats(statsRes);
-      setOutreachSettings(settingsRes.settings);
-    } catch (err) {
-      setFeedback({ type: 'error', text: err.message || 'Could not load leads' });
-    } finally {
-      setLoading(false);
-    }
-  }, [search, statusFilter, onlyNoWebsiteFilter]);
+        const [leadsRes, statsRes, settingsRes] = await Promise.all([
+          apiFetch(`/leads${qs.toString() ? `?${qs.toString()}` : ''}`),
+          apiFetch('/leads/stats'),
+          apiFetch('/outreach/settings'),
+        ]);
+        setLeads(leadsRes.leads || []);
+        setStats(statsRes);
+        setOutreachSettings(settingsRes.settings);
+        fetchedScopeRef.current = scope;
+      } catch (err) {
+        setFeedback({ type: 'error', text: err.message || 'Could not load leads' });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [search, statusFilter, onlyNoWebsiteFilter],
+  );
+
+  const loadAll = useCallback(() => fetchLeads(displayScope), [fetchLeads, displayScope]);
+
+  // On open, show only the dashboard stats/settings — never dump the full lead list.
+  useEffect(() => {
+    let active = true;
+    Promise.all([apiFetch('/leads/stats'), apiFetch('/outreach/settings')])
+      .then(([statsRes, settingsRes]) => {
+        if (active) {
+          setStats(statsRes);
+          setOutreachSettings(settingsRes.settings);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
-    const timer = setTimeout(loadAll, 180);
+    if (!displayScope || fetchedScopeRef.current === displayScope) return undefined;
+    const timer = setTimeout(() => fetchLeads(displayScope), 180);
     return () => clearTimeout(timer);
-  }, [loadAll]);
+  }, [displayScope, fetchLeads]);
 
   const visibleLeads = useMemo(
     () =>
@@ -216,8 +252,21 @@ export function LeadsPage() {
         },
       });
       // Keep the lead table scoped to exactly what the owner just searched.
-      setCategoryFilters(selectedNiches.map((n) => canonicalizeCategory(n)));
-      setCityFilter(discoverForm.location.trim().toLowerCase());
+      const nextScope = {
+        categories: selectedNiches.map((n) => canonicalizeCategory(n)),
+        city: discoverForm.location.trim().toLowerCase(),
+      };
+      setCategoryFilters(nextScope.categories);
+      setCityFilter(nextScope.city);
+      setSearch('');
+      setStatusFilter('all');
+      setOnlyNoWebsiteFilter(false);
+      setDisplayScope(nextScope);
+      await fetchLeads(nextScope, {
+        search: '',
+        status: 'all',
+        noWebsiteOnly: false,
+      });
       const ac = res.autoContacts || {};
       const contactNote = [
         ac.phonesFound ? `${ac.phonesFound} phone(s)` : '',
@@ -232,11 +281,50 @@ export function LeadsPage() {
           contactNote ? ` · auto-collected ${contactNote}` : ''
         }`,
       });
-      await loadAll();
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
       setDiscovering(false);
+    }
+  };
+
+  const handleShowSavedLeads = async () => {
+    const nextScope = { categories: [], city: '' };
+    setCategoryFilters([]);
+    setCityFilter('');
+    setSearch('');
+    setStatusFilter('all');
+    setOnlyNoWebsiteFilter(false);
+    setDisplayScope(nextScope);
+    await fetchLeads(nextScope, {
+      search: '',
+      status: 'all',
+      noWebsiteOnly: false,
+    });
+  };
+
+  const handleSaveGoogleKey = async (e) => {
+    e.preventDefault();
+    const key = googleKeyInput.trim();
+    if (!key) return;
+    setSavingKey(true);
+    setFeedback(null);
+    try {
+      await apiFetch('/outreach/settings', {
+        method: 'PATCH',
+        body: { googlePlacesApiKey: key },
+      });
+      const settingsRes = await apiFetch('/outreach/settings');
+      setOutreachSettings(settingsRes.settings);
+      setGoogleKeyInput('');
+      setFeedback({
+        type: 'success',
+        text: 'Google Places API key saved — click Get All Contacts to fill missing phone numbers.',
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSavingKey(false);
     }
   };
 
@@ -260,7 +348,7 @@ export function LeadsPage() {
         notes: '',
       });
       setFeedback({ type: 'success', text: 'Lead added' });
-      await loadAll();
+      if (displayScope) await loadAll();
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -282,7 +370,7 @@ export function LeadsPage() {
         type: 'success',
         text: `Imported ${res.added} leads (${res.skipped} duplicates skipped)`,
       });
-      await loadAll();
+      if (displayScope) await loadAll();
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
     } finally {
@@ -581,19 +669,37 @@ export function LeadsPage() {
             </div>
 
             {!outreachSettings?.googlePlacesConfigured && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3.5 py-2.5 text-xs text-[#a6a295]">
-                <span className="flex items-center gap-2">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#d99b38]" />
-                  {discoverForm.provider === 'free'
-                    ? 'Free OpenStreetMap has phone numbers for only a few shops. Add a Google Places API key to auto-fill phone numbers on search & Find Contact.'
-                    : 'Google Places API key is not configured — switch to Free Search or add your key'}
-                </span>
-                <Link
-                  to="/outreach?tab=settings"
-                  className="font-medium text-[#f5f3ed] underline underline-offset-4"
-                >
-                  Add API key
-                </Link>
+              <div className="rounded-lg border border-[#f5c518]/28 bg-[#030302] px-3.5 py-3 text-xs text-[#a6a295]">
+                <div className="flex items-start gap-2">
+                  <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#d99b38]" />
+                  <span>
+                    Free OpenStreetMap has phone numbers for only a few Indian shops. Paste your
+                    Google Places API key here to auto-fill real phone numbers, emails & websites
+                    for every business in your chosen category & city.
+                  </span>
+                </div>
+                <form onSubmit={handleSaveGoogleKey} className="mt-2.5 flex flex-wrap gap-2">
+                  <input
+                    type="password"
+                    value={googleKeyInput}
+                    onChange={(e) => setGoogleKeyInput(e.target.value)}
+                    placeholder="Paste Google Places API key (AIza…)"
+                    className="h-8 min-w-[240px] flex-1 rounded border border-[#f5c518]/25 bg-[#0c0b08] px-2.5 font-mono text-xs text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingKey || !googleKeyInput.trim()}
+                    className="h-8 rounded border border-[#f5c518]/50 bg-[#f5c518]/15 px-3 text-xs text-[#f5c518] hover:bg-[#f5c518]/25 disabled:opacity-50"
+                  >
+                    {savingKey ? 'Saving…' : 'Save key'}
+                  </button>
+                  <Link
+                    to="/outreach?tab=settings"
+                    className="inline-flex h-8 items-center text-xs text-[#f5f3ed] underline underline-offset-4"
+                  >
+                    Full setup
+                  </Link>
+                </form>
               </div>
             )}
 
@@ -906,13 +1012,10 @@ export function LeadsPage() {
         {(categoryFilters.length > 0 || cityFilter) && (
           <button
             type="button"
-            onClick={() => {
-              setCategoryFilters([]);
-              setCityFilter('');
-            }}
+            onClick={handleShowSavedLeads}
             className="h-9 rounded-lg border border-[#f5c518]/40 bg-[#f5c518]/10 px-3 text-xs text-[#f5c518]"
           >
-            Clear category/city
+            Clear scope
           </button>
         )}
 
@@ -981,13 +1084,10 @@ export function LeadsPage() {
           </span>
           <button
             type="button"
-            onClick={() => {
-              setCategoryFilters([]);
-              setCityFilter('');
-            }}
+            onClick={handleShowSavedLeads}
             className="text-[#f5c518] underline underline-offset-4"
           >
-            Show all leads
+            Show all saved leads
           </button>
         </div>
       )}
@@ -998,26 +1098,49 @@ export function LeadsPage() {
           <div className="h-14 rounded-lg bg-[#0c0b08]" />
           <div className="h-14 rounded-lg bg-[#0c0b08]" />
         </div>
+      ) : !displayScope ? (
+        <div className="rounded-xl border border-dashed border-[#f5c518]/22 bg-[#0c0b08] px-6 py-12 text-center">
+          <p className="text-sm text-[#f5f3ed]">Leads are hidden until you ask</p>
+          <p className="mt-1 text-xs text-[#7c786c]">
+            Pick categories & city above and run a search, or load your saved leads on demand
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => document.getElementById('gpQuery')?.scrollIntoView({ behavior: 'smooth' })}
+              className="rounded-lg border border-[#f5c518]/45 bg-[#f5c518]/14 px-4 py-2 text-xs text-[#f5c518] hover:bg-[#f5c518]/22"
+            >
+              Search for businesses
+            </button>
+            <button
+              type="button"
+              onClick={handleShowSavedLeads}
+              className="rounded-lg border border-[#f5c518]/25 bg-[#0c0b08] px-4 py-2 text-xs text-[#a6a295] hover:text-[#f5f3ed]"
+            >
+              Show saved leads ({stats?.leads?.total ?? 0})
+            </button>
+          </div>
+        </div>
       ) : leads.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#f5c518]/22 bg-[#0c0b08] px-6 py-12 text-center">
-          <p className="text-sm text-[#f5f3ed]">No leads yet</p>
-          <p className="mt-1 text-xs text-[#7c786c]">
-            Run a Free Search, Google Places lookup, add manually, or import a CSV above
-          </p>
+          <p className="text-sm text-[#f5f3ed]">No leads found for this search</p>
+          <button
+            type="button"
+            onClick={handleShowSavedLeads}
+            className="mt-2 text-xs text-[#f5c518] underline underline-offset-4"
+          >
+            Show all saved leads ({stats?.leads?.total ?? 0})
+          </button>
         </div>
       ) : visibleLeads.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#f5c518]/22 bg-[#0c0b08] px-6 py-12 text-center">
           <p className="text-sm text-[#f5f3ed]">No leads match the selected filters</p>
           <button
             type="button"
-            onClick={() => {
-              setCategoryFilters([]);
-              setCityFilter('');
-              setOnlyWithContactFilter(false);
-            }}
+            onClick={handleShowSavedLeads}
             className="mt-2 text-xs text-[#f5c518] underline underline-offset-4"
           >
-            Clear filters
+            Clear filters & show all saved leads
           </button>
         </div>
       ) : (

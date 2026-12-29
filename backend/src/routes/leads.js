@@ -665,11 +665,19 @@ router.get('/leads', async (req, res, next) => {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
     const noWebsite = req.query.noWebsite === 'true';
+    const categoryParam =
+      typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const cityParam =
+      typeof req.query.city === 'string' ? req.query.city.trim().toLowerCase() : '';
+    const categories = categoryParam ? resolveCategories(categoryParam) : [];
 
     const where = {
       userId: req.user.id,
       ...(status && status !== 'all' ? { status } : {}),
       ...(noWebsite ? { hasWebsite: false } : {}),
+      ...(cityParam
+        ? { city: { equals: cityParam, mode: 'insensitive' } }
+        : {}),
       ...(search
         ? {
             OR: [
@@ -683,19 +691,28 @@ router.get('/leads', async (req, res, next) => {
         : {}),
     };
 
-    const leads = await prisma.lead.findMany({
+    let leads = await prisma.lead.findMany({
       where,
       orderBy: [{ priorityScore: 'desc' }, { updatedAt: 'desc' }],
       include: {
         _count: { select: { messages: true } },
       },
     });
+    if (categories.length > 0) {
+      leads = leads.filter((l) =>
+        categories.some((c) => matchesCategory(l.category, c)),
+      );
+    }
 
     res.json({
       leads: sortLeadsForDisplay(leads).map((l) => ({
         ...serializeLead(l),
         messageCount: l._count.messages,
       })),
+      scope: {
+        categories: categories.map((c) => c.label),
+        city: cityParam,
+      },
     });
   } catch (err) {
     next(err);
