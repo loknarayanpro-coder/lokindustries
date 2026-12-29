@@ -711,12 +711,12 @@ export function LeadsPage() {
                     card) to reach 25 numbers.
                   </span>
                   <a
-                    href="https://foursquare.com/developers/signup"
+                    href="https://docs.foursquare.com/developer/docs/manage-service-api-keys"
                     target="_blank"
                     rel="noreferrer"
                     className="shrink-0 text-[#f5f3ed] underline underline-offset-4"
                   >
-                    Get free Foursquare key ↗
+                    Free Service API Key steps ↗
                   </a>
                 </div>
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -740,10 +740,18 @@ export function LeadsPage() {
                 {foursquareKey.trim().startsWith('fsq3') && (
                   <div className="mt-2 rounded border border-[#d99b38]/50 bg-[#d99b38]/10 px-2.5 py-2 leading-relaxed text-[#f5c518]">
                     Your key starts with <code>fsq3…</code> — that&apos;s Foursquare&apos;s old
-                    legacy API key, which Foursquare no longer accepts. In your Foursquare Developer
-                    Console, open your project&apos;s <strong>API Settings → Service API Keys</strong>{' '}
-                    and generate a <strong>new Service API Key</strong> (free, no card), then paste
-                    it above.
+                    legacy API key, which Foursquare retired in May 2026. Fix in 3 steps: 1) Open
+                    your project in the{' '}
+                    <a
+                      href="https://foursquare.com/developers/login"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline underline-offset-4"
+                    >
+                      Foursquare Developer Console
+                    </a>
+                    , 2) go to <strong>API Settings → Service API Keys → Generate Service API Key</strong>
+                    , 3) copy the new key and replace it above (free, no card).
                   </div>
                 )}
               </div>
