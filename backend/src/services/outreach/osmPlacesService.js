@@ -1,35 +1,31 @@
 import { computeLeadScore, normalizeIndianPhone, normalizeWebsiteUrl } from './leadScorer.js';
+import {
+  canonicalCategory,
+  matchesCategory,
+  resolveCategories,
+} from './categoryTaxonomy.js';
 
 const USER_AGENT = 'LokIndustriesClientHub/1.0 (local-first personal lead finder)';
+const MAX_RESULTS_CAP = 100;
+const OVERPASS_FETCH_CAP = 500;
 
-const NICHE_TAGS = [
-  { match: /dentist|dental/i, filters: ['["amenity"="dentist"]'] },
-  { match: /clinic|doctor|hospital|medical/i, filters: ['["amenity"="clinic"]', '["amenity"="doctors"]'] },
-  { match: /salon|hair|barber|beauty|spa/i, filters: ['["shop"="hairdresser"]', '["shop"="beauty"]'] },
-  { match: /gym|fitness|yoga/i, filters: ['["leisure"="fitness_centre"]', '["sport"="fitness"]'] },
-  { match: /restaurant|food|diner|biryani|pizza/i, filters: ['["amenity"="restaurant"]'] },
-  { match: /cafe|coffee/i, filters: ['["amenity"="cafe"]'] },
-  { match: /bakery|cake/i, filters: ['["shop"="bakery"]'] },
-  { match: /hotel|resort|lodge/i, filters: ['["tourism"="hotel"]'] },
-  { match: /pharmacy|chemist/i, filters: ['["amenity"="pharmacy"]'] },
-  { match: /plumber|plumbing|electrician|hardware/i, filters: ['["craft"="plumber"]', '["craft"="electrician"]', '["shop"="hardware"]'] },
-  { match: /auto|car|garage|mechanic|detail/i, filters: ['["shop"="car_repair"]', '["amenity"="car_wash"]'] },
-  { match: /real\s*estate|property|broker/i, filters: ['["office"="estate_agent"]'] },
-  { match: /lawyer|legal|advocate/i, filters: ['["office"="lawyer"]'] },
-  { match: /accountant|tax|ca\b/i, filters: ['["office"="accountant"]'] },
-  { match: /jewel/i, filters: ['["shop"="jewelry"]'] },
-  { match: /cloth|boutique|fashion|apparel/i, filters: ['["shop"="clothes"]'] },
-  { match: /mobile|electronics|phone|computer/i, filters: ['["shop"="mobile_phone"]', '["shop"="electronics"]', '["shop"="computer"]'] },
-  { match: /school|tuition|academy|coaching/i, filters: ['["amenity"="school"]', '["amenity"="college"]'] },
-];
-
-function buildOverpassFilters(query) {
-  for (const entry of NICHE_TAGS) {
-    if (entry.match.test(query)) return entry.filters;
+export function buildOverpassFilters(query) {
+  const categories = resolveCategories(query);
+  if (categories.length > 0) {
+    const filters = [...new Set(categories.flatMap((c) => c.osmFilters))];
+    return { categories, filters };
   }
   const safe = query.replace(/[^a-zA-Z0-9\s-]/g, '').trim();
-  if (!safe) return ['["shop"]', '["amenity"="restaurant"]'];
-  return [`["name"~"${safe}",i]["shop"]`, `["name"~"${safe}",i]["amenity"]`];
+  if (!safe) {
+    return {
+      categories: [],
+      filters: ['["shop"]', '["amenity"="restaurant"]'],
+    };
+  }
+  return {
+    categories: [],
+    filters: [`["name"~"${safe}",i]["shop"]`, `["name"~"${safe}",i]["amenity"]`],
+  };
 }
 
 function formatAddress(tags = {}) {
@@ -46,14 +42,33 @@ function formatAddress(tags = {}) {
     .join(', ');
 }
 
-function mapElements(elements, query, location) {
+export function mapElements(elements, query, location, categories = []) {
   return elements
     .map((el) => {
       const tags = el.tags || {};
       const name = (tags.name || '').trim();
       if (!name) return null;
 
-      const rawSite = tags.website || tags['contact:website'] || tags.url || '';
+      const rawCategory = (
+        tags.amenity ||
+        tags.shop ||
+        tags.craft ||
+        tags.office ||
+        tags.leisure ||
+        tags.tourism ||
+        tags.sport ||
+        ''
+      ).replace(/_/g, ' ');
+
+      // Never return a business outside the categories the owner selected.
+      if (
+        categories.length > 0 &&
+        !categories.some((c) => matchesCategory(rawCategory, c))
+      ) {
+        return null;
+      }
+
+      const rawSite = tags.website || tags['contact:website'] || '';
       const websiteUrl = normalizeWebsiteUrl(rawSite);
       const hasWebsite = Boolean(websiteUrl);
       const rawPhone = (
@@ -74,18 +89,12 @@ function mapElements(elements, query, location) {
         lat != null && lon != null
           ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${location}`)}`
           : '';
+      const category = canonicalCategory(rawCategory || query, categories);
 
       return {
         googlePlaceId: `osm:${el.type}/${el.id}`,
         businessName: name.slice(0, 140),
-        category: (
-          tags.amenity ||
-          tags.shop ||
-          tags.craft ||
-          tags.office ||
-          tags.leisure ||
-          query
-        ).replace(/_/g, ' '),
+        category,
         address: formatAddress(tags),
         city: location.trim(),
         phone: phone.slice(0, 40),
@@ -116,7 +125,7 @@ async function runOverpass(overpassQuery) {
       'User-Agent': USER_AGENT,
     },
     body: `data=${encodeURIComponent(overpassQuery)}`,
-    signal: AbortSignal.timeout(24000),
+    signal: AbortSignal.timeout(30000),
   });
   if (!ovRes.ok) {
     const err = new Error(
@@ -131,12 +140,12 @@ async function runOverpass(overpassQuery) {
 
 /**
  * 100% free public business discovery using OpenStreetMap (Nominatim + Overpass API).
- * Prioritizes businesses that ACTUALLY have a phone / mobile / WhatsApp / email tag listed!
+ * Filters strictly to the chosen categories and prioritizes businesses with real contact tags.
  */
 export async function searchFreeOpenStreetMap({
   query,
   location,
-  maxResults = 20,
+  maxResults = 100,
   onlyNoWebsite = false,
 }) {
   const geoUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(location.trim())}&format=json&limit=1`;
@@ -181,8 +190,9 @@ export async function searchFreeOpenStreetMap({
   }
 
   const bbox = `${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)}`;
-  const filters = buildOverpassFilters(query);
+  const { categories, filters } = buildOverpassFilters(query);
   const contactKeys = ['phone', 'contact:phone', 'contact:mobile', 'contact:whatsapp', 'email', 'contact:email'];
+  const limit = Math.min(MAX_RESULTS_CAP, Math.max(1, Number(maxResults) || MAX_RESULTS_CAP));
 
   // Stage 1: Fetch ONLY businesses that already have a real phone / mobile / WhatsApp / email tag!
   const withContactParts = filters
@@ -194,11 +204,11 @@ export async function searchFreeOpenStreetMap({
     )
     .join('\n  ');
 
-  const contactQuery = `[out:json][timeout:22];
+  const contactQuery = `[out:json][timeout:28];
 (
   ${withContactParts}
 );
-out center 120;`;
+out center ${OVERPASS_FETCH_CAP};`;
 
   let elements = [];
   try {
@@ -207,24 +217,23 @@ out center 120;`;
     elements = [];
   }
 
-  let mapped = mapElements(elements, query, location);
+  let mapped = mapElements(elements, query, location, categories);
   const seen = new Set(mapped.map((m) => m.googlePlaceId));
   let filtered = onlyNoWebsite ? mapped.filter((l) => !l.hasWebsite) : mapped;
 
-  const limit = Math.min(20, Math.max(1, Number(maxResults) || 20));
-
-  // Stage 2: Only if fewer than limit phone-verified leads exist, top up with other local shops
+  // Stage 2: Only if fewer than limit contact-verified leads exist, top up with other shops
+  // in the SAME chosen categories.
   if (filtered.length < limit) {
     const broadParts = filters
       .flatMap((f) => [`node${f}["name"](${bbox});`, `way${f}["name"](${bbox});`])
       .join('\n  ');
-    const broadQuery = `[out:json][timeout:20];
+    const broadQuery = `[out:json][timeout:25];
 (
   ${broadParts}
 );
-out center 80;`;
+out center ${OVERPASS_FETCH_CAP};`;
     try {
-      const more = mapElements(await runOverpass(broadQuery), query, location);
+      const more = mapElements(await runOverpass(broadQuery), query, location, categories);
       for (const item of more) {
         if (seen.has(item.googlePlaceId)) continue;
         seen.add(item.googlePlaceId);
@@ -236,12 +245,16 @@ out center 80;`;
     }
   }
 
-  // Strictly sort: has phone/email FIRST, missing website FIRST, highest score FIRST
+  // Strictly sort: has phone/email FIRST, missing website FIRST, highest score FIRST, then A-Z.
   filtered.sort((a, b) => {
     const aHasContact = a.phone || a.email ? 1 : 0;
     const bHasContact = b.phone || b.email ? 1 : 0;
     if (bHasContact !== aHasContact) return bHasContact - aHasContact;
-    return b.priorityScore - a.priorityScore;
+    if (a.hasWebsite !== b.hasWebsite) return a.hasWebsite ? 1 : -1;
+    if (b.priorityScore !== a.priorityScore) return b.priorityScore - a.priorityScore;
+    return String(a.businessName).localeCompare(String(b.businessName), undefined, {
+      sensitivity: 'base',
+    });
   });
 
   return filtered.slice(0, limit);

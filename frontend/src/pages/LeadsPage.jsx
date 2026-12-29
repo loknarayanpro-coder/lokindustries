@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import { NICHE_PRESETS, matchesLeadCategory, canonicalizeCategory } from '../lib/leadCategories';
 import { useAuth } from '../context/AuthContext';
 
 const PHONE_TYPE_LABEL = {
@@ -36,17 +37,6 @@ const STATUS_DOT = {
   opted_out: '#e5484d',
 };
 
-const NICHE_PRESETS = [
-  'Dentists',
-  'Salons',
-  'Gyms',
-  'Plumbers',
-  'Restaurants',
-  'Clinics',
-  'Auto Detailing',
-  'Real Estate',
-];
-
 const CSV_TEMPLATE =
   'businessName,category,city,phone,email,websiteUrl,rating,notes\nBright Smile Dental,Dentist,Austin,+15125550199,hello@brightsmile.example,,4.8,No website listed\nApex Auto Detail,Auto Detailing,Austin,+15125550144,info@apexdetail.example,https://apexdetail.example,4.6,Outdated mobile page';
 
@@ -60,6 +50,8 @@ export function LeadsPage() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [categoryFilters, setCategoryFilters] = useState([]);
+  const [cityFilter, setCityFilter] = useState('');
   const [onlyNoWebsiteFilter, setOnlyNoWebsiteFilter] = useState(false);
   const [onlyWithContactFilter, setOnlyWithContactFilter] = useState(false);
 
@@ -70,7 +62,7 @@ export function LeadsPage() {
   const [discoverForm, setDiscoverForm] = useState({
     query: '',
     location: '',
-    maxResults: 20,
+    maxResults: 100,
     onlyNoWebsite: true,
     provider: 'free', // defaults to 100% free OpenStreetMap (no API key needed!)
   });
@@ -132,6 +124,58 @@ export function LeadsPage() {
     return () => clearTimeout(timer);
   }, [loadAll]);
 
+  const visibleLeads = useMemo(
+    () =>
+      leads.filter((l) => {
+        if (onlyWithContactFilter && !l.phone && !l.email) return false;
+        if (
+          categoryFilters.length > 0 &&
+          !categoryFilters.some((label) => matchesLeadCategory(l.category, label))
+        ) {
+          return false;
+        }
+        if (cityFilter && String(l.city || '').trim().toLowerCase() !== cityFilter) return false;
+        return true;
+      }),
+    [leads, onlyWithContactFilter, categoryFilters, cityFilter],
+  );
+
+  const availableCities = useMemo(
+    () =>
+      [...new Set(leads.map((l) => String(l.city || '').trim()).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [leads],
+  );
+
+  const availableCategories = useMemo(
+    () =>
+      [...new Set(leads.map((l) => canonicalizeCategory(l.category)))].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [leads],
+  );
+
+  const selectedNiches = useMemo(
+    () =>
+      discoverForm.query
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [discoverForm.query],
+  );
+
+  const toggleNiche = (niche) => {
+    setDiscoverForm((f) => {
+      const parts = f.query
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const next = parts.includes(niche) ? parts.filter((p) => p !== niche) : [...parts, niche];
+      return { ...f, query: next.join(', ') };
+    });
+  };
+
   const toggleSelect = (id) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -142,7 +186,7 @@ export function LeadsPage() {
   };
 
   const toggleSelectAll = () => {
-    const eligible = leads.filter((l) => !l.optedOut);
+    const eligible = visibleLeads.filter((l) => !l.optedOut);
     if (selectedIds.size === eligible.length && eligible.length > 0) {
       setSelectedIds(new Set());
     } else {
@@ -171,9 +215,15 @@ export function LeadsPage() {
           onlyNoWebsite: discoverForm.onlyNoWebsite,
         },
       });
+      // Keep the lead table scoped to exactly what the owner just searched.
+      const chosenPresets = selectedNiches.filter((n) =>
+        NICHE_PRESETS.some((p) => p.label.toLowerCase() === n.toLowerCase()),
+      );
+      setCategoryFilters(chosenPresets);
+      setCityFilter(discoverForm.location.trim().toLowerCase());
       setFeedback({
         type: 'success',
-        text: `${label} returned ${res.resultsCount} results: ${res.added} added, ${res.enriched || 0} contact-updated, ${res.duplicates} skipped`,
+        text: `${label} returned ${res.resultsCount} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} contact-updated, ${res.duplicates} skipped`,
       });
       await loadAll();
     } catch (err) {
@@ -345,7 +395,7 @@ export function LeadsPage() {
             Client Leads
           </h1>
           <p className="mt-1.5 text-sm text-[#a6a295]">
-            Local businesses from Free OpenStreetMap, Google Places, and CSV imports, ranked by missing website
+            Discover by category & city from Free OpenStreetMap or Google Places — only matching leads, contact-ready first
           </p>
         </div>
 
@@ -506,36 +556,44 @@ export function LeadsPage() {
             )}
 
             <div className="space-y-1.5">
-              <div className="text-[11px] font-mono text-[#7c786c]">Quick pick niche:</div>
+              <div className="text-[11px] font-mono text-[#7c786c]">
+                Quick pick categories (select one or more):
+              </div>
               <div className="flex flex-wrap gap-1.5">
-                {NICHE_PRESETS.map((niche) => (
-                  <button
-                    key={niche}
-                    type="button"
-                    onClick={() => setDiscoverForm((f) => ({ ...f, query: niche }))}
-                    className={`rounded border px-2.5 py-1 text-xs transition-colors ${
-                      discoverForm.query === niche
-                        ? 'border-[#f5c518] bg-[#f5c518]/15 text-[#f5c518]'
-                        : 'border-[#f5c518]/20 bg-[#050504] text-[#a6a295] hover:border-[#f5c518]/50 hover:text-[#f5f3ed]'
-                    }`}
-                  >
-                    {niche}
-                  </button>
-                ))}
+                {NICHE_PRESETS.map(({ label }) => {
+                  const active = selectedNiches.some(
+                    (n) => n.toLowerCase() === label.toLowerCase(),
+                  );
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => toggleNiche(label)}
+                      aria-pressed={active}
+                      className={`rounded border px-2.5 py-1 text-xs transition-colors ${
+                        active
+                          ? 'border-[#f5c518] bg-[#f5c518]/15 text-[#f5c518]'
+                          : 'border-[#f5c518]/20 bg-[#050504] text-[#a6a295] hover:border-[#f5c518]/50 hover:text-[#f5f3ed]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div className="space-y-1.5">
                 <label className="block text-xs text-[#a6a295]" htmlFor="gpQuery">
-                  Niche
+                  Categories / Niche
                 </label>
                 <input
                   id="gpQuery"
                   required
                   value={discoverForm.query}
                   onChange={(e) => setDiscoverForm((f) => ({ ...f, query: e.target.value }))}
-                  placeholder="Dentists"
+                  placeholder="Gyms, Dentists"
                   className="h-9 w-full rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 text-sm text-[#f5f3ed] placeholder:text-[#7c786c] focus:border-[#f5c518]"
                 />
               </div>
@@ -560,7 +618,7 @@ export function LeadsPage() {
                   id="gpMax"
                   type="number"
                   min="1"
-                  max="20"
+                  max="100"
                   value={discoverForm.maxResults}
                   onChange={(e) => setDiscoverForm((f) => ({ ...f, maxResults: e.target.value }))}
                   className="tabular h-9 w-full rounded-lg border border-[#f5c518]/22 bg-[#030302] px-3 font-mono text-sm text-[#f5f3ed] focus:border-[#f5c518]"
@@ -771,6 +829,47 @@ export function LeadsPage() {
           <option value="opted_out">Opted out</option>
         </select>
 
+        <select
+          value={categoryFilters[0] || 'all'}
+          onChange={(e) =>
+            setCategoryFilters(e.target.value === 'all' ? [] : [e.target.value])
+          }
+          className="h-9 rounded-lg border border-[#f5c518]/20 bg-[#0c0b08] px-3 text-xs text-[#f5f3ed] focus:border-[#f5c518]"
+        >
+          <option value="all">All categories</option>
+          {availableCategories.map((category) => (
+            <option key={category} value={category}>
+              {category}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={cityFilter}
+          onChange={(e) => setCityFilter(e.target.value)}
+          className="h-9 rounded-lg border border-[#f5c518]/20 bg-[#0c0b08] px-3 text-xs text-[#f5f3ed] focus:border-[#f5c518]"
+        >
+          <option value="">All cities</option>
+          {availableCities.map((city) => (
+            <option key={city} value={city.toLowerCase()}>
+              {city}
+            </option>
+          ))}
+        </select>
+
+        {(categoryFilters.length > 0 || cityFilter) && (
+          <button
+            type="button"
+            onClick={() => {
+              setCategoryFilters([]);
+              setCityFilter('');
+            }}
+            className="h-9 rounded-lg border border-[#f5c518]/40 bg-[#f5c518]/10 px-3 text-xs text-[#f5c518]"
+          >
+            Clear category/city
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setOnlyNoWebsiteFilter((v) => !v)}
@@ -804,6 +903,27 @@ export function LeadsPage() {
         </button>
       </div>
 
+      {(categoryFilters.length > 0 || cityFilter) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#f5c518]/25 bg-[#f5c518]/8 px-4 py-2 text-xs text-[#f5f3ed]">
+          <span>
+            Showing <strong className="tabular font-mono text-[#f5c518]">{visibleLeads.length}</strong> of{' '}
+            <span className="tabular font-mono">{leads.length}</span> leads ·{' '}
+            {categoryFilters.length > 0 ? categoryFilters.join(', ') : 'All categories'}
+            {cityFilter ? ` · ${cityFilter}` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setCategoryFilters([]);
+              setCityFilter('');
+            }}
+            className="text-[#f5c518] underline underline-offset-4"
+          >
+            Show all leads
+          </button>
+        </div>
+      )}
+
       {/* Aligned tabular leads table */}
       {loading ? (
         <div className="space-y-2">
@@ -817,13 +937,26 @@ export function LeadsPage() {
             Run a Free Search, Google Places lookup, add manually, or import a CSV above
           </p>
         </div>
+      ) : visibleLeads.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[#f5c518]/22 bg-[#0c0b08] px-6 py-12 text-center">
+          <p className="text-sm text-[#f5f3ed]">No leads match the selected filters</p>
+          <button
+            type="button"
+            onClick={() => {
+              setCategoryFilters([]);
+              setCityFilter('');
+              setOnlyWithContactFilter(false);
+            }}
+            className="mt-2 text-xs text-[#f5c518] underline underline-offset-4"
+          >
+            Clear filters
+          </button>
+        </div>
       ) : (
         <>
           {/* Mobile / Android card layout (no horizontal scroll!) */}
           <div className="space-y-3 md:hidden">
-            {leads
-              .filter((l) => !onlyWithContactFilter || l.phone || l.email)
-              .map((lead) => {
+            {visibleLeads.map((lead) => {
               const isSelected = selectedIds.has(lead.id);
               return (
                 <div
@@ -982,9 +1115,7 @@ export function LeadsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#f5c518]/12">
-              {leads
-                .filter((l) => !onlyWithContactFilter || l.phone || l.email)
-                .map((lead) => {
+              {visibleLeads.map((lead) => {
                 const isSelected = selectedIds.has(lead.id);
                 return (
                   <tr

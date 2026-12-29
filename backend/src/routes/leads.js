@@ -254,7 +254,7 @@ const updateLeadSchema = createLeadSchema.partial().extend({
 const discoverSchema = z.object({
   query: z.string().trim().min(2, 'Search query is required').max(120),
   location: z.string().trim().min(2, 'Location is required').max(120),
-  maxResults: z.number().int().min(1).max(20).optional(),
+  maxResults: z.number().int().min(1).max(100).optional(),
   onlyNoWebsite: z.boolean().optional(),
 });
 
@@ -662,7 +662,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
     const results = await searchFreeOpenStreetMap({
       query: data.query,
       location: data.location,
-      maxResults: data.maxResults || 20,
+      maxResults: data.maxResults || 100,
       onlyNoWebsite: Boolean(data.onlyNoWebsite),
     });
 
@@ -711,7 +711,7 @@ router.post('/leads/discover', async (req, res, next) => {
       apiKey: runtime.googlePlacesKey,
       query: data.query,
       location: data.location,
-      maxResults: data.maxResults || 20,
+      maxResults: data.maxResults || 100,
       onlyNoWebsite: Boolean(data.onlyNoWebsite),
     });
 

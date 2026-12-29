@@ -373,3 +373,74 @@ test('discovery merges missing contacts and sorts leads deterministically', () =
   assert.equal(ordered[1].businessName, 'Alpha Clinic');
   assert.equal(ordered[2].businessName, 'Zeta Clinic');
 });
+
+test('category discovery only returns the selected categories and allows up to 100 results', async () => {
+  const { resolveCategories, canonicalCategory, matchesCategory } = await import(
+    '../src/services/outreach/categoryTaxonomy.js'
+  );
+  const { buildOverpassFilters, mapElements } = await import(
+    '../src/services/outreach/osmPlacesService.js'
+  );
+  const { searchGooglePlaces } = await import(
+    '../src/services/outreach/googlePlacesService.js'
+  );
+
+  const gyms = resolveCategories('Gyms');
+  assert.deepEqual(gyms.map((c) => c.label), ['Gyms']);
+  assert.deepEqual(
+    resolveCategories('Gyms, Dentists').map((c) => c.label),
+    ['Dentists', 'Gyms'],
+  );
+  assert.equal(canonicalCategory('fitness centre', gyms), 'Gyms');
+  assert.equal(canonicalCategory('dentist'), 'Dentists');
+  assert.equal(matchesCategory('restaurant', gyms[0]), false);
+
+  const { categories, filters } = buildOverpassFilters('Gyms');
+  assert.deepEqual(filters, ['["leisure"="fitness_centre"]', '["sport"="fitness"]']);
+
+  const mapped = mapElements(
+    [
+      { type: 'node', id: 1, lat: 13.6, lon: 79.4, tags: { name: 'Fastrack Fitness', leisure: 'fitness_centre', phone: '+91 90000 11111' } },
+      { type: 'node', id: 2, lat: 13.6, lon: 79.4, tags: { name: 'Alif Biryani', amenity: 'restaurant', phone: '+91 90000 22222' } },
+    ],
+    'Gyms',
+    'Chennai',
+    categories,
+  );
+  assert.equal(mapped.length, 1);
+  assert.equal(mapped[0].businessName, 'Fastrack Fitness');
+  assert.equal(mapped[0].category, 'Gyms');
+
+  // Google Places caps at 20 per page, so 100 results requires 5 paged requests.
+  let calls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    calls += 1;
+    const body = JSON.parse(init.body);
+    const start = body.pageToken ? Number(body.pageToken) : 0;
+    const places = Array.from({ length: body.maxResultCount }, (_, i) => ({
+      id: `place-${start + i}`,
+      displayName: { text: `Gym ${start + i}` },
+      primaryType: 'fitness_center',
+      primaryTypeDisplayName: { text: 'Fitness center' },
+      formattedAddress: `${start + i}, Chennai`,
+    }));
+    return {
+      ok: true,
+      json: async () => ({ places, nextPageToken: start + places.length < 100 ? String(start + places.length) : undefined }),
+    };
+  };
+  try {
+    const results = await searchGooglePlaces({
+      apiKey: 'test-key',
+      query: 'Gyms',
+      location: 'Chennai',
+      maxResults: 100,
+    });
+    assert.equal(calls, 5);
+    assert.equal(results.length, 100);
+    assert.ok(results.every((r) => r.category === 'Gyms'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
