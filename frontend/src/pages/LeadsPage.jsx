@@ -256,7 +256,7 @@ export function LeadsPage() {
           query: discoverForm.query,
           location: discoverForm.location,
           maxResults: Number(phoneOnly ? 25 : discoverForm.maxResults),
-          onlyNoWebsite: discoverForm.onlyNoWebsite,
+          onlyNoWebsite: phoneOnly ? false : discoverForm.onlyNoWebsite,
           phoneOnly,
           ...(phoneOnly && foursquareKey.trim()
             ? { foursquareKey: foursquareKey.trim() }
@@ -291,7 +291,7 @@ export function LeadsPage() {
         type: 'success',
         text: `${label} returned ${res.resultsCount}${phoneOnly ? ` (${res.withPhoneCount ?? res.resultsCount} with phone)` : ''} results for "${discoverForm.query.trim()}" in ${discoverForm.location.trim()}: ${res.added} added, ${res.enriched || 0} updated, ${res.duplicates} skipped${
           phoneOnly && res.sources?.length ? ` · sources: ${res.sources.join(' + ')}` : ''
-        }${contactNote ? ` · auto-collected ${contactNote}` : ''}`,
+        }${res.sourceNotes?.length ? ` · ${res.sourceNotes.join(' · ')}` : ''}${contactNote ? ` · auto-collected ${contactNote}` : ''}`,
       });
     } catch (err) {
       setFeedback({ type: 'error', text: err.message });
@@ -660,7 +660,12 @@ export function LeadsPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    setDiscoverForm((f) => ({ ...f, phoneOnly: true, maxResults: 25 }))
+                    setDiscoverForm((f) => ({
+                      ...f,
+                      phoneOnly: true,
+                      maxResults: 25,
+                      onlyNoWebsite: false,
+                    }))
                   }
                   className={`rounded border px-3 py-1 text-xs transition-colors ${
                     discoverForm.phoneOnly
@@ -673,7 +678,12 @@ export function LeadsPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    setDiscoverForm((f) => ({ ...f, phoneOnly: false, maxResults: 100 }))
+                    setDiscoverForm((f) => ({
+                      ...f,
+                      phoneOnly: false,
+                      maxResults: 100,
+                      onlyNoWebsite: true,
+                    }))
                   }
                   className={`rounded border px-3 py-1 text-xs transition-colors ${
                     !discoverForm.phoneOnly
@@ -801,16 +811,35 @@ export function LeadsPage() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#a6a295]">
+              <label
+                className={`inline-flex items-center gap-2 text-xs ${
+                  discoverForm.phoneOnly && discoverForm.provider === 'free'
+                    ? 'cursor-not-allowed text-[#7c786c]'
+                    : 'cursor-pointer text-[#a6a295]'
+                }`}
+                title={
+                  discoverForm.phoneOnly && discoverForm.provider === 'free'
+                    ? 'Off in 25-number mode so gyms/shops with real phone numbers are not dropped'
+                    : undefined
+                }
+              >
                 <input
                   type="checkbox"
-                  checked={discoverForm.onlyNoWebsite}
+                  disabled={discoverForm.phoneOnly && discoverForm.provider === 'free'}
+                  checked={
+                    discoverForm.phoneOnly && discoverForm.provider === 'free'
+                      ? false
+                      : discoverForm.onlyNoWebsite
+                  }
                   onChange={(e) =>
                     setDiscoverForm((f) => ({ ...f, onlyNoWebsite: e.target.checked }))
                   }
                   className="h-4 w-4 accent-[#f5c518]"
                 />
                 Only businesses without a website
+                {discoverForm.phoneOnly && discoverForm.provider === 'free' && (
+                  <span className="text-[11px]">(off in phone-number mode)</span>
+                )}
               </label>
 
               <button

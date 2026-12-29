@@ -840,11 +840,14 @@ router.post('/leads/discover-free', async (req, res, next) => {
     if (!data) return;
 
     const phoneOnly = Boolean(data.phoneOnly);
+    // In phone-verified mode never drop a real number just because the business has a website.
+    const noWebsite = phoneOnly ? false : Boolean(data.onlyNoWebsite);
     const limit = Math.min(
       phoneOnly ? 25 : 100,
       data.maxResults || (phoneOnly ? 25 : 100),
     );
     const sources = [];
+    const sourceNotes = [];
     const mergeIn = (incoming) => {
       const seenNames = new Set(results.map((r) => leadNameKey(r)));
       const seenPhones = new Set(
@@ -866,7 +869,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
       query: data.query,
       location: data.location,
       maxResults: phoneOnly ? Math.max(limit, 40) : limit,
-      onlyNoWebsite: Boolean(data.onlyNoWebsite),
+      onlyNoWebsite: noWebsite,
       contactOnly: phoneOnly,
     });
     if (results.length > 0) sources.push('OpenStreetMap');
@@ -878,7 +881,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
         location: data.location,
         // Fetch extra to absorb duplicates with OSM before capping at `limit`.
         maxResults: Math.min(50, limit + 15),
-        onlyNoWebsite: Boolean(data.onlyNoWebsite),
+        onlyNoWebsite: noWebsite,
       });
       if (foodLeads.length > 0) {
         mergeIn(foodLeads);
@@ -888,16 +891,23 @@ router.post('/leads/discover-free', async (req, res, next) => {
 
     // Stage 3: optional free Foursquare key (500 free Pro calls/month, no card).
     if (phoneOnly && results.length < limit && data.foursquareKey) {
-      const fsqLeads = await searchFoursquarePlaces({
+      const { leads: fsqLeads, report: fsqReport } = await searchFoursquarePlaces({
         apiKey: data.foursquareKey,
         query: data.query,
         location: data.location,
         maxResults: Math.min(50, limit + 15),
-        onlyNoWebsite: Boolean(data.onlyNoWebsite),
+        onlyNoWebsite: noWebsite,
       });
       if (fsqLeads.length > 0) {
         mergeIn(fsqLeads);
         sources.push('Foursquare');
+      } else {
+        const reason = fsqReport.error
+          ? fsqReport.error
+          : fsqReport.rawCount > 0
+            ? `Foursquare returned ${fsqReport.rawCount} places but ${fsqReport.withPhoneCount} had a published phone`
+            : 'Foursquare returned no matching places';
+        sourceNotes.push(reason);
       }
     }
 
@@ -927,7 +937,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
         userId: req.user.id,
         query: `${data.query}${phoneOnly ? ' (25 verified numbers)' : ' (Free OSM)'}`,
         location: data.location,
-        onlyNoWebsite: Boolean(data.onlyNoWebsite),
+        onlyNoWebsite: noWebsite,
         resultsCount: results.length,
         newLeadsAdded: added,
       },
@@ -936,6 +946,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
     res.json({
       source: phoneOnly ? 'verified-phones' : 'openstreetmap',
       sources,
+      sourceNotes,
       phoneOnly,
       withPhoneCount: results.filter((l) => Boolean(l.phone)).length,
       resultsCount: results.length,

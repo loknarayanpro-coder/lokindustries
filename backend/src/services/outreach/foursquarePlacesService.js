@@ -19,6 +19,50 @@ const FIELDS = [
   'website',
   'distance',
 ].join(',');
+const RADIUS_METERS = 25000;
+
+/** Verified Foursquare category IDs for the niches we support. */
+const CATEGORY_IDS = {
+  Dentists: '4bf58dd8d48988d178941735', // Dentist's Office
+  Salons: '4bf58dd8d48988d110951735', // Hair Salons / Barbershops
+  Gyms: '4bf58dd8d48988d175941735,4bf58dd8d48988d176941735,52f2ab2ebcbc57f1066b8b47,52f2ab2ebcbc57f1066b8b49',
+  Restaurants: '4bf58dd8d48988d1c4941735', // Restaurant
+  Cafes: '4bf58dd8d48988d16d941735', // Cafe
+  Bakeries: '4bf58dd8d48988d16a941735', // Bakery
+  Hotels: '4bf58dd8d48988d1fa931735', // Hotel
+  Pharmacies: '4bf58dd8d48988d18b941735', // Pharmacy
+};
+
+function haversineKm(a, b) {
+  const R = 6371;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLon = ((b.lon - a.lon) * Math.PI) / 180;
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+async function geocodeCity(city) {
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(city)}&format=json&limit=1`,
+      {
+        headers: { 'User-Agent': 'LokIndustriesClientHub/1.0 (local-first personal lead finder)' },
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => []);
+    const hit = Array.isArray(json) ? json[0] : null;
+    if (!hit) return null;
+    return { lat: Number(hit.lat), lon: Number(hit.lon) };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Optional FREE enrichment/discovery source: Foursquare Places API Pro tier gives
@@ -33,14 +77,34 @@ export async function searchFoursquarePlaces({
   maxResults = 25,
   onlyNoWebsite = false,
 }) {
-  if (!apiKey || !apiKey.trim()) return [];
+  const report = { status: null, rawCount: 0, withPhoneCount: 0, error: '' };
+  if (!apiKey || !apiKey.trim()) {
+    report.error = 'no key provided';
+    return { leads: [], report };
+  }
   const city = String(location || '').trim();
   const categories = resolveCategories(query);
-  if (!city || categories.length === 0) return [];
+  if (!city || categories.length === 0) {
+    report.error = 'no valid category or city';
+    return { leads: [], report };
+  }
+
+  const center = await geocodeCity(city);
+  const categoryIds = categories
+    .map((c) => CATEGORY_IDS[c.label])
+    .filter(Boolean)
+    .join(',');
+  const textQuery = categoryIds ? '' : categories.map((c) => c.keywords[0]).join(' ');
 
   const url = new URL(SEARCH_URL);
-  url.searchParams.set('query', categories.map((c) => c.query).join(', '));
-  url.searchParams.set('near', city);
+  if (categoryIds) url.searchParams.set('fsq_category_ids', categoryIds);
+  if (textQuery) url.searchParams.set('query', textQuery);
+  if (center && Number.isFinite(center.lat) && Number.isFinite(center.lon)) {
+    url.searchParams.set('ll', `${center.lat},${center.lon}`);
+    url.searchParams.set('radius', String(RADIUS_METERS));
+  } else {
+    url.searchParams.set('near', city);
+  }
   url.searchParams.set('limit', String(Math.min(50, Math.max(1, Number(maxResults) || 25))));
   url.searchParams.set('fields', FIELDS);
 
@@ -54,19 +118,35 @@ export async function searchFoursquarePlaces({
       },
       signal: AbortSignal.timeout(15000),
     });
-    if (!res.ok) return [];
+    report.status = res.status;
+    if (!res.ok) {
+      report.error =
+        res.status === 401 || res.status === 403
+          ? 'Foursquare key rejected (check your Service API Key)'
+          : res.status === 429
+            ? 'Foursquare free monthly calls exhausted'
+            : `Foursquare HTTP ${res.status}`;
+      return { leads: [], report };
+    }
     json = await res.json().catch(() => ({}));
   } catch {
-    return [];
+    report.error = 'Foursquare request timed out';
+    return { leads: [], report };
   }
 
-  const cityNorm = String(city).trim().toLowerCase();
+  const raw = Array.isArray(json?.results) ? json.results : [];
+  report.rawCount = raw.length;
+  const cityNorm = city.toLowerCase().replace(/[^a-z0-9]+/g, '');
   const results = [];
   const seen = new Set();
 
-  for (const place of Array.isArray(json?.results) ? json.results : []) {
+  for (const place of raw) {
     const name = String(place.name || '').trim();
     if (!name) continue;
+
+    const parsedPhone = parseIndianPhone(place.tel || '');
+    if (!parsedPhone.isValid || !parsedPhone.e164.startsWith('+91')) continue;
+    report.withPhoneCount += 1;
 
     const placeCats = (Array.isArray(place.categories) ? place.categories : [])
       .map((c) => `${c?.name || ''} ${c?.short_name || ''}`)
@@ -74,20 +154,27 @@ export async function searchFoursquarePlaces({
     const matchedCategory = categories.find((c) => matchesCategory(placeCats, c));
     if (!matchedCategory) continue;
 
-    const locality = String(place.location?.locality || '').trim().toLowerCase();
-    const region = String(place.location?.region || '').trim().toLowerCase();
+    const locality = String(place.location?.locality || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '');
     const address = String(place.location?.formatted_address || '').trim();
-    if (
-      cityNorm &&
-      locality !== cityNorm &&
-      !address.toLowerCase().includes(cityNorm) &&
-      !cityNorm.includes(locality)
-    ) {
-      continue;
-    }
+    const addressNorm = address.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const lat = Number(place.geocodes?.main?.latitude);
+    const lon = Number(place.geocodes?.main?.longitude);
+    const nearCenter =
+      center &&
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      haversineKm(center, { lat, lon }) <= 15;
+    const inCity =
+      !cityNorm ||
+      locality === cityNorm ||
+      addressNorm.includes(cityNorm) ||
+      cityNorm.includes(locality) ||
+      (!locality && nearCenter);
+    if (!inCity) continue;
 
-    const parsedPhone = parseIndianPhone(place.tel || '');
-    if (!parsedPhone.isValid || !parsedPhone.e164.startsWith('+91')) continue;
     const phone = parsedPhone.formatted;
     const websiteUrl = normalizeWebsiteUrl(place.website || '');
     const hasWebsite = Boolean(websiteUrl);
@@ -97,8 +184,6 @@ export async function searchFoursquarePlaces({
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const lat = Number(place.geocodes?.main?.latitude);
-    const lon = Number(place.geocodes?.main?.longitude);
     const mapsUrl =
       Number.isFinite(lat) && Number.isFinite(lon)
         ? `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lon.toFixed(6)}%20(${encodeURIComponent(name)})`
@@ -128,5 +213,5 @@ export async function searchFoursquarePlaces({
     });
   }
 
-  return results;
+  return { leads: results, report };
 }
