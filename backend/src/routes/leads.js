@@ -876,7 +876,8 @@ router.post('/leads/discover-free', async (req, res, next) => {
       const foodLeads = await searchIndiaRestros({
         query: data.query,
         location: data.location,
-        maxResults: limit - results.length,
+        // Fetch extra to absorb duplicates with OSM before capping at `limit`.
+        maxResults: Math.min(50, limit + 15),
         onlyNoWebsite: Boolean(data.onlyNoWebsite),
       });
       if (foodLeads.length > 0) {
@@ -891,7 +892,7 @@ router.post('/leads/discover-free', async (req, res, next) => {
         apiKey: data.foursquareKey,
         query: data.query,
         location: data.location,
-        maxResults: limit - results.length,
+        maxResults: Math.min(50, limit + 15),
         onlyNoWebsite: Boolean(data.onlyNoWebsite),
       });
       if (fsqLeads.length > 0) {
